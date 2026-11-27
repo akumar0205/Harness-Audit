@@ -1,0 +1,8 @@
+[Unit]
+Description=Scan coding agent configuration
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/harness-audit.pyz run --workspace %h/projects/example
+UMask=0077
+NoNewPrivileges=true

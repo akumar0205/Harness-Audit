@@ -1,0 +1,7 @@
+{
+  // Example of a broad v2 tool permission
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "allow" },
+  ],
+  "mcp": { "example": { "type": "local", "command": ["example-mcp"] } },
+}

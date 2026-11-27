@@ -1,0 +1,14 @@
+{
+  "harness": "Example Harness",
+  "rules": [
+    {
+      "id": "EXAMPLE-001",
+      "severity": "high",
+      "path": ["permissions", "shell"],
+      "equals": "allow",
+      "title": "Shell execution allowed without review",
+      "why": "The configuration grants the harness broad shell access.",
+      "fix": "Set shell access to prompt or deny."
+    }
+  ]
+}

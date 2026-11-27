@@ -1,0 +1,34 @@
+{
+  "name": "harness-audit-fleet",
+  "main": "./worker.mjs",
+  "compatibility_date": "2026-10-30",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "audit.example.org", "custom_domain": true },
+    { "pattern": "audit-ingest.example.org", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "../../fleet/static",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "harness-audit-fleet",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "./migrations"
+    }
+  ],
+  "vars": {
+    "DASHBOARD_ORIGIN": "https://audit.example.org",
+    "COLLECTOR_ORIGIN": "https://audit-ingest.example.org",
+    "ACCESS_TEAM_ORIGIN": "https://your-team.cloudflareaccess.com",
+    "ACCESS_AUDIENCE": "replace-with-your-dashboard-access-application-aud",
+    "FLEET_ADMINS": "soc-admin@example.org",
+    "STALE_SECONDS": "86400",
+    "RETENTION_DAYS": "90"
+  },
+  "triggers": { "crons": ["17 3 * * *"] }
+}

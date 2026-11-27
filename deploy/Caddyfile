@@ -1,0 +1,23 @@
+{$HARNESS_HOST} {
+    header Strict-Transport-Security "max-age=31536000"
+
+    @collector {
+        method POST
+        path /api/v1/enroll /api/v1/reports /api/v1/rotate
+    }
+    handle @collector {
+        reverse_proxy app:8090 {
+            header_up -X-Forwarded-Email
+            header_up -X-Forwarded-Groups
+            header_up -X-Audit-Gateway-Token
+        }
+    }
+
+    handle {
+        reverse_proxy oauth2:4180 {
+            header_up -X-Forwarded-Email
+            header_up -X-Forwarded-Groups
+            header_up X-Audit-Gateway-Token {$HARNESS_GATEWAY_TOKEN}
+        }
+    }
+}

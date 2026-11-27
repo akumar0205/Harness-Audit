@@ -1,0 +1,5 @@
+sandbox_mode = "danger-full-access"
+approval_policy = "never"
+
+[mcp_servers.example]
+url = "http://mcp.example.invalid/api"

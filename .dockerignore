@@ -1,0 +1,16 @@
+*
+!audit.py
+!rules.py
+!dashboard.html
+!Dockerfile
+!collector.py
+!fleet/
+!fleet/**/
+!fleet/**/*.py
+!fleet/migrations/*.sql
+!fleet/static/*
+!examples/
+!examples/workspace/
+!examples/workspace/**
+!deploy/
+!deploy/requirements.txt

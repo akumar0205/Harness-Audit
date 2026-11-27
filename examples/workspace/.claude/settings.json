@@ -1,0 +1,4 @@
+{
+  "permissions": { "allow": ["Bash(*)"], "deny": ["Read(./private/**)"] },
+  "sandbox": { "enabled": false }
+}

@@ -1,0 +1,6 @@
+/report-dist/
+/.wrangler/
+
+/fleet/wrangler.jsonc
+/fleet/.wrangler/
+/fleet/.dev.vars*

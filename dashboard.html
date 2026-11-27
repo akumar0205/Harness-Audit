@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-__SCRIPT_HASH__'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Harness Audit</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #fff;
+  --surface: #f0f4ee;
+  --line: #cbd7cb;
+  --text: #1b3027;
+  --quiet: #465e50;
+  --accent: #315d46;
+  --high: #8d332b;
+  --medium: #795209;
+  --low: #284795;
+  --review: #615284;
+  font: 100%/1.55 system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text); background: var(--bg); }
+button, input, select { font: inherit; color: inherit; }
+button, select { cursor: pointer; }
+button { border: 1px solid var(--line); background: var(--bg); }
+button:hover, select:hover { border-color: var(--quiet); }
+a { color: var(--accent); text-underline-offset: .2em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.shell { width: min(72rem, calc(100% - 4rem)); margin-inline: auto; }
+header { background: var(--text); color: #f1f6ef; border-bottom: 1px solid var(--line); }
+header :focus-visible { outline-color: #c3d6c4; }
+header .shell { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 4rem; }
+.brand { display: inline-flex; align-items: center; gap: .55rem; font-weight: 720; white-space: nowrap; letter-spacing: -.025em; }
+a.brand { color: inherit; text-decoration: none; }
+a.brand:hover { text-decoration: underline; }
+.brand-mark { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; background: #e2ebe0; width: 1.45rem; height: 1.45rem; padding-inline-start: 5px; border-radius: .2rem; }
+.brand-mark i { width: 12px; height: 1px; background: var(--text); }
+.brand-mark i:nth-child(2) { width: 8px; }
+.brand-mark i:nth-child(3) { width: 10px; }
+#export { background: transparent; border-color: #879b8a; padding: .48rem .75rem; border-radius: .25rem; font-size: .875rem; font-weight: 640; }
+main { padding-bottom: clamp(2rem, 5vw, 3.4rem); }
+.report-heading { background: var(--surface); border-bottom: 1px solid var(--line); padding-block: clamp(1.45rem, 4vw, 2.4rem); }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(2.1rem, 5vw, 3.4rem); line-height: 1.08; letter-spacing: -.05em; font-weight: 735; }
+h2 { font-size: 1.22rem; letter-spacing: -.02em; }
+.muted { color: var(--quiet); }
+.intro { margin: .45rem 0 .55rem; }
+.timestamp { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .8125rem; }
+.metrics { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-block: 1.5rem 1.85rem; border: 1px solid var(--line); border-radius: .3rem; background: var(--surface); }
+.metric { padding: .7rem .85rem; min-width: 0; }
+.metric + .metric { border-left: 1px solid var(--line); }
+.metric span { color: var(--severity, var(--quiet)); font-size: .875rem; font-weight: 620; }
+.metric strong { display: block; margin-top: .15rem; font-size: 1.55rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.high { --severity: var(--high); }
+.medium { --severity: var(--medium); }
+.low { --severity: var(--low); }
+.review { --severity: var(--review); }
+.report-layout { display: grid; grid-template-columns: 12.5rem minmax(0, 1fr); gap: 1.7rem; }
+nav { display: grid; align-content: start; gap: .2rem; border-right: 1px solid var(--line); padding-right: 1rem; }
+nav button { border: 0; border-left: 2px solid transparent; background: none; padding: .45rem .6rem; text-align: left; color: var(--quiet); font-size: .9375rem; font-weight: 640; }
+nav button:hover, nav button[aria-pressed=true] { border-color: var(--accent); background: var(--surface); color: var(--accent); }
+@media (max-width: 760px) {
+  .report-layout { grid-template-columns: 1fr; gap: .9rem; }
+  nav { display: flex; flex-wrap: wrap; gap: .3rem; padding-right: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+  nav button { border-left: 0; border-bottom: 2px solid transparent; }
+}
+.filters { display: flex; flex-wrap: wrap; gap: .55rem; margin: .75rem 0 .55rem; }
+input, select { background: var(--bg); border: 1px solid var(--line); border-radius: .25rem; padding: .45rem .6rem; min-width: 0; font-size: .9375rem; }
+input { flex: 1; min-width: min(100%, 15rem); }
+input::placeholder { color: var(--quiet); }
+#results { color: var(--quiet); font-size: .875rem; margin: 0 0 .55rem; }
+#finding-list, #source-list { border-top: 1px solid var(--line); }
+details { border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+summary { cursor: pointer; padding: .68rem .75rem; }
+summary:hover, details[open] summary { background: var(--surface); }
+.summary-grid { display: inline-grid; grid-template-columns: 5rem minmax(0, 1fr) 8rem; gap: .7rem; align-items: start; width: calc(100% - 1.5rem); vertical-align: top; }
+.tag { color: var(--severity, var(--quiet)); font-size: .875rem; font-weight: 670; text-transform: capitalize; }
+.detail { padding: .75rem 1rem 1rem 1.6rem; }
+.detail p + p { margin-top: .4rem; }
+.detail .muted { font-size: .875rem; }
+.file { display: block; font-size: .825rem; color: var(--quiet); margin-top: .12rem; overflow-wrap: anywhere; font-weight: 400; }
+.harness { font-size: .875rem; color: var(--quiet); }
+code { font-size: .875em; }
+dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .4rem .9rem; }
+dd { margin: 0; color: var(--quiet); }
+.empty { padding: .8rem .75rem; color: var(--quiet); }
+footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-size: .875rem; }
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+@media (max-width: 640px) {
+  .shell { width: calc(100% - 2rem); }
+  .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .metric:nth-child(4) { border-left: 0; }
+  .metric:nth-child(n+4) { border-top: 1px solid var(--line); }
+  .metric:last-child { grid-column: span 2; }
+  .summary-grid { grid-template-columns: 4.25rem minmax(0, 1fr); gap: .13rem .35rem; }
+  .harness { grid-column: 2; }
+}
+</style>
+</head>
+<body>
+<header><div class="shell"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Harness Audit</div><button id="export" type="button">Export JSON</button></div></header>
+<main>
+  <div class="report-heading"><div class="shell">
+    <h1>Configuration audit</h1>
+    <p class="intro muted">Security findings and observed settings across coding agent harnesses.</p>
+    <p class="timestamp muted" id="timestamp"></p>
+  </div></div>
+  <div class="shell">
+  <div class="metrics" id="metrics" aria-label="Scan totals"></div>
+  <div class="report-layout">
+    <nav aria-label="Report sections">
+      <button id="findings-tab" type="button" aria-controls="findings" aria-pressed="true">Findings</button>
+      <button id="inventory-tab" type="button" aria-controls="inventory" aria-pressed="false">Configuration inventory</button>
+    </nav>
+    <div>
+      <section id="findings" aria-labelledby="findings-heading">
+        <h2 id="findings-heading">Findings</h2>
+        <div class="filters">
+          <label class="sr" for="search">Search findings</label><input id="search" type="search" placeholder="Search findings">
+          <label class="sr" for="severity">Severity</label><select id="severity"><option value="">All severities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="review">Review</option></select>
+          <label class="sr" for="harness">Harness</label><select id="harness"><option value="">All harnesses</option></select>
+        </div>
+        <p id="results" aria-live="polite"></p>
+        <div id="finding-list"></div>
+      </section>
+      <section id="inventory" aria-labelledby="inventory-heading" hidden>
+        <h2 id="inventory-heading">Configuration inventory</h2>
+        <p class="muted intro">Expand a source to see the security settings observed in that file.</p>
+        <div id="source-list"></div>
+      </section>
+    </div>
+  </div>
+  <noscript><p>Enable JavaScript to view and filter this report.</p></noscript>
+  </div>
+</main>
+<footer><div class="shell muted">Findings reflect the files scanned. Confirm effective settings against managed policy, overrides, and your installed harness version.</div></footer>
+<div id="payload" hidden><!--REPORT--></div>
+<script>
+"use strict";
+
+const report = JSON.parse(document.getElementById("payload").textContent);
+const byId = (id) => document.getElementById(id);
+const sources = new Map(report.sources.map((source) => [source.id, source]));
+
+function element(tag, className, content) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (content !== undefined) node.textContent = content;
+  return node;
+}
+
+const stamp = new Date(report.generated_at);
+byId("timestamp").textContent = "Snapshot · " + stamp.toLocaleString(undefined, {
+  dateStyle: "medium", timeStyle: "short"
+});
+
+const totals = [
+  ["High", "high", report.findings.filter((finding) => finding.severity === "high").length],
+  ["Medium", "medium", report.findings.filter((finding) => finding.severity === "medium").length],
+  ["Low", "low", report.findings.filter((finding) => finding.severity === "low").length],
+  ["Review", "review", report.findings.filter((finding) => finding.severity === "review").length],
+  ["Config files", "", report.sources.length]
+];
+for (const [label, name, count] of totals) {
+  const metric = element("div", ("metric " + name).trim());
+  metric.append(element("span", "", label), element("strong", "", count));
+  byId("metrics").append(metric);
+}
+
+for (const name of report.harnesses) {
+  const option = element("option", "", name);
+  option.value = name;
+  byId("harness").append(option);
+}
+
+function renderFindings() {
+  const search = byId("search").value.trim().toLowerCase();
+  const severity = byId("severity").value;
+  const harness = byId("harness").value;
+  const matches = report.findings.filter((finding) => {
+    const source = sources.get(finding.source);
+    return (!severity || severity === finding.severity) &&
+      (!harness || harness === source.harness) &&
+      [finding.title, finding.rule, finding.field, finding.why, finding.fix, source.file, source.harness, source.scope]
+        .some((value) => value.toLowerCase().includes(search));
+  });
+  const list = byId("finding-list");
+  list.replaceChildren();
+  byId("results").textContent = matches.length + " of " + report.findings.length + " findings";
+  if (!matches.length) {
+    let message = "No findings matched these filters.";
+    if (!report.findings.length) message = report.sources.length
+      ? "No findings matched the enabled checks."
+      : "No configuration files were found. Run the scanner with a workspace or explicit configuration file.";
+    list.append(element("p", "empty", message));
+  }
+  for (const finding of matches) {
+    const source = sources.get(finding.source);
+    const card = element("details");
+    const summary = element("summary");
+    const grid = element("span", "summary-grid");
+    const title = element("span");
+    title.append(element("strong", "", finding.title), element("code", "file", source.file + " · " + source.scope));
+    grid.append(element("span", "tag " + finding.severity, finding.severity), title,
+      element("span", "harness", source.harness));
+    summary.append(grid);
+    const body = element("div", "detail");
+    const fix = element("p");
+    fix.append(element("strong", "", "Remediation"), document.createTextNode(" · " + finding.fix));
+    body.append(element("p", "muted", finding.rule + " · " + finding.field), element("p", "", finding.why), fix);
+    card.append(summary, body);
+    list.append(card);
+  }
+}
+
+function renderSources() {
+  const list = byId("source-list");
+  if (!report.sources.length) list.append(element("p", "empty", "No configuration files were found."));
+  for (const source of report.sources) {
+    const card = element("details");
+    const summary = element("summary");
+    const label = element("strong", "", source.harness + " · " + source.scope);
+    label.append(element("code", "file", source.file));
+    summary.append(label);
+    const body = element("div", "detail");
+    body.append(element("p", "muted", source.status));
+    const controls = element("dl");
+    for (const control of source.controls) {
+      const term = element("dt");
+      term.append(element("code", "", control.field));
+      controls.append(term, element("dd", "", control.value));
+    }
+    if (source.controls.length) body.append(controls);
+    else if (source.status === "Scanned") body.append(element("p", "", "No supported security settings were observed."));
+    card.append(summary, body);
+    list.append(card);
+  }
+}
+
+for (const id of ["findings", "inventory"]) {
+  byId(id + "-tab").addEventListener("click", () => {
+    for (const section of ["findings", "inventory"]) {
+      byId(section).hidden = section !== id;
+      byId(section + "-tab").setAttribute("aria-pressed", String(section === id));
+    }
+  });
+}
+byId("search").addEventListener("input", renderFindings);
+byId("severity").addEventListener("change", renderFindings);
+byId("harness").addEventListener("change", renderFindings);
+byId("export").addEventListener("click", () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2) + "\n"], {type: "application/json"}));
+  const link = element("a");
+  link.href = url;
+  link.download = "harness-audit.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+renderFindings();
+renderSources();
+</script>
+</body>
+</html>

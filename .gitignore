@@ -1,0 +1,11 @@
+__pycache__/
+report/
+/.fleet-demo/
+.wrangler/
+.env
+.env.*
+!.env.example
+/dist/
+
+/site/.openai/
+*.backup

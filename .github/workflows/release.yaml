@@ -1,0 +1,27 @@
+name: Release collector
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  collector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m unittest discover -s tests -v
+      - run: |
+          python deploy/package_collector.py
+          python dist/harness-audit.pyz --help
+          (cd dist && sha256sum harness-audit.pyz > SHA256SUMS)
+      - uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/harness-audit.pyz
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/harness-audit.pyz dist/SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}

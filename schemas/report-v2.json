@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harness Audit fleet report v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "scan_id", "sequence", "sampled_at", "collector_version", "policy", "status", "sources", "findings"],
+  "properties": {
+    "schema_version": {"const": 2, "type": "integer"},
+    "scan_id": {"type": "string", "format": "uuid"},
+    "sequence": {"type": "integer", "minimum": 1, "maximum": 2147483647},
+    "sampled_at": {"type": "string", "format": "date-time"},
+    "collector_version": {"type": "string", "minLength": 1, "maxLength": 40},
+    "policy": {"$ref": "#/$defs/key"},
+    "status": {"enum": ["complete", "partial", "empty", "failed"]},
+    "sources": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/source"}},
+    "findings": {"type": "array", "maxItems": 3000, "items": {"$ref": "#/$defs/finding"}}
+  },
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "harness", "scope", "file", "status", "controls"],
+      "if": {"properties": {"status": {"const": "Scanned"}}},
+      "then": {"required": ["revision"]},
+      "else": {"not": {"required": ["revision"]}},
+      "properties": {
+        "revision": {"$ref": "#/$defs/key"},
+        "key": {"$ref": "#/$defs/key"},
+        "harness": {"type": "string", "minLength": 1, "maxLength": 100},
+        "scope": {"type": "string", "minLength": 1, "maxLength": 100},
+        "file": {"type": "string", "minLength": 1, "maxLength": 200},
+        "status": {"enum": ["Scanned", "Unreadable"]},
+        "controls": {"type": "array", "maxItems": 200, "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["field", "value"],
+          "properties": {
+            "field": {"type": "string", "minLength": 1, "maxLength": 300},
+            "value": {"type": "string", "minLength": 1, "maxLength": 300}
+          }
+        }}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "source", "rule", "severity", "title", "field", "why", "fix"],
+      "properties": {
+        "key": {"$ref": "#/$defs/key"},
+        "source": {"$ref": "#/$defs/key"},
+        "rule": {"type": "string", "minLength": 1, "maxLength": 100},
+        "severity": {"enum": ["high", "medium", "low", "review"]},
+        "title": {"type": "string", "minLength": 1, "maxLength": 300},
+        "field": {"type": "string", "minLength": 1, "maxLength": 300},
+        "why": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "fix": {"type": "string", "minLength": 1, "maxLength": 1000}
+      }
+    }
+  }
+}

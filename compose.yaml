@@ -1,0 +1,13 @@
+services:
+  demo:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    command: ["gunicorn", "--bind", "0.0.0.0:8090", "--workers", "1", "--threads", "4", "fleet.server:demo_application()"]
+    ports: ["127.0.0.1:8090:8090"]
+    environment:
+      HARNESS_DEMO_DB: /data/fleet.db
+    volumes:
+      - demo:/data
+volumes:
+  demo:

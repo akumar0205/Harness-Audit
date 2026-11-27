@@ -1,0 +1,81 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: harness
+      POSTGRES_USER: harness
+      POSTGRES_PASSWORD: ${HARNESS_DB_PASSWORD:?Set HARNESS_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U harness -d harness"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    networks: [database]
+  app:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      HARNESS_DATABASE: postgresql://harness:${HARNESS_DB_PASSWORD:?Set HARNESS_DB_PASSWORD}@db/harness
+      HARNESS_GATEWAY_TOKEN: ${HARNESS_GATEWAY_TOKEN:?Set HARNESS_GATEWAY_TOKEN}
+      HARNESS_ORIGIN: https://${HARNESS_HOST:?Set HARNESS_HOST}
+      HARNESS_VIEWER_GROUP: ${HARNESS_VIEWER_GROUP:?Set the trusted OIDC SOC group}
+      HARNESS_ADMINS: ${HARNESS_ADMINS:?Set HARNESS_ADMINS}
+      HARNESS_STALE_SECONDS: ${HARNESS_STALE_SECONDS:-86400}
+    networks: [gateway, database]
+  oauth2:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.1
+    restart: unless-stopped
+    environment:
+      OAUTH2_PROXY_PROVIDER: oidc
+      OAUTH2_PROXY_OIDC_ISSUER_URL: ${OIDC_ISSUER:?Set OIDC_ISSUER}
+      OAUTH2_PROXY_CLIENT_ID: ${OIDC_CLIENT_ID:?Set OIDC_CLIENT_ID}
+      OAUTH2_PROXY_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:?Set OIDC_CLIENT_SECRET}
+      OAUTH2_PROXY_COOKIE_SECRET: ${OIDC_COOKIE_SECRET:?Set OIDC_COOKIE_SECRET}
+      OAUTH2_PROXY_ALLOWED_GROUPS: ${HARNESS_VIEWER_GROUP:?Set the trusted OIDC SOC group}
+      OAUTH2_PROXY_OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
+      OAUTH2_PROXY_SCOPE: ${OIDC_SCOPE:-openid profile email groups}
+      OAUTH2_PROXY_INSECURE_OIDC_SKIP_NONCE: "false"
+      OAUTH2_PROXY_CODE_CHALLENGE_METHOD: S256
+      OAUTH2_PROXY_EMAIL_DOMAINS: ${OIDC_EMAIL_DOMAIN:?Set OIDC_EMAIL_DOMAIN}
+      OAUTH2_PROXY_REDIRECT_URL: https://${HARNESS_HOST:?Set HARNESS_HOST}/oauth2/callback
+      OAUTH2_PROXY_HTTP_ADDRESS: 0.0.0.0:4180
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_COOKIE_SECURE: "true"
+      OAUTH2_PROXY_COOKIE_EXPIRE: "1h"
+      OAUTH2_PROXY_COOKIE_SAMESITE: lax
+      OAUTH2_PROXY_REQUEST_LOGGING: "false"
+      OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+      OAUTH2_PROXY_PASS_BASIC_AUTH: "false"
+      OAUTH2_PROXY_SKIP_PROVIDER_BUTTON: "true"
+      OAUTH2_PROXY_UPSTREAMS: "http://app:8090/"
+    networks: [gateway]
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      HARNESS_HOST: ${HARNESS_HOST:?Set HARNESS_HOST}
+      HARNESS_GATEWAY_TOKEN: ${HARNESS_GATEWAY_TOKEN:?Set HARNESS_GATEWAY_TOKEN}
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    networks: [gateway]
+volumes:
+  postgres:
+  caddy:
+networks:
+  gateway:
+  database:
+    internal: true
