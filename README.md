@@ -2,8 +2,6 @@
 
 A self-hosted configuration audit for Codex, Claude Code, OpenCode, and Pi. The collector reads local configuration files and produces an HTML dashboard with search, severity filters, remediation, a configuration inventory, and JSON export. It requires Python 3.11 or later and uses the standard library.
 
-Start with the [product overview](site/dist/index.html) or explore the [sample dashboard](site/dist/demo.html). Both are static pages. The sample contains only example configuration findings.
-
 ## Run the fleet demo
 
 Clone the repository and start the demo with Python 3.11 or later.
@@ -16,7 +14,7 @@ python3 -m fleet.server demo
 
 Open `http://127.0.0.1:8090`. The demo seeds synthetic findings and a stale collector. To run it with Docker instead, use `docker compose up --build` from the checkout. Keep demo mode on localhost and use it with synthetic data.
 
-See the [deployment and troubleshooting page](site/dist/docs.html) for quick-start commands. The [enterprise deployment guide](docs/enterprise-deploy.md) covers PostgreSQL, OIDC, endpoint enrollment, and scheduled scans. The [device management rollout guide](docs/enterprise-deploy.md#roll-out-with-device-management) covers Intune and Jamf Pro pilots. The [Cloudflare guide](cloudflare/README.md) covers Workers and D1 fleet hosting and static snapshots.
+The [enterprise deployment guide](docs/enterprise-deploy.md) covers PostgreSQL, OIDC, endpoint enrollment, and scheduled scans. The [device management rollout guide](docs/enterprise-deploy.md#roll-out-with-device-management) covers Intune and Jamf Pro pilots. The [Cloudflare guide](cloudflare/README.md) covers Workers and D1 fleet hosting and static snapshots.
 
 ## Run the sample
 
@@ -50,7 +48,7 @@ The scan is a file-level snapshot. Managed policy, trust, environment settings, 
 
 The generated HTML is self-contained. Publish it to an internal static host with TLS and access control, or use the included Docker image behind an authenticated reverse proxy. Keep the default loopback binding for local access. The built-in server provides only the report and has no authentication.
 
-Use [Cloudflare Free for the public demo or private snapshots](cloudflare/README.md#choose-a-deployment). For live reporting from Intune- or Jamf-managed devices, deploy the [Workers and D1 fleet](cloudflare/README.md#live-fleet-on-workers-and-d1) or the [self-hosted PostgreSQL fleet](docs/enterprise-deploy.md#deploy-with-postgresql-and-oidc). [Cloudflare Tunnel](cloudflare/README.md#live-fleet-with-cloudflare-tunnel) can route devices to a self-hosted fleet.
+Use [Cloudflare Free for private report snapshots](cloudflare/README.md#choose-a-deployment). For live reporting from Intune- or Jamf-managed devices, deploy the [Workers and D1 fleet](cloudflare/README.md#live-fleet-on-workers-and-d1) or the [self-hosted PostgreSQL fleet](docs/enterprise-deploy.md#deploy-with-postgresql-and-oidc). [Cloudflare Tunnel](cloudflare/README.md#live-fleet-with-cloudflare-tunnel) can route devices to a self-hosted fleet.
 
 ```bash
 docker build -t harness-audit .
@@ -81,7 +79,7 @@ python3 audit.py scan --workspace-only --workspace examples/workspace \
 
 ## License
 
-Harness Audit source code and project documentation are licensed under the [Apache License 2.0](LICENSE). Third-party logos and trademarks in `site/dist/harness-logos/` remain subject to their owners’ terms.
+Harness Audit source code and project documentation are licensed under the [Apache License 2.0](LICENSE).
 
 ## Vendor references
 

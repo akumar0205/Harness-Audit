@@ -4,26 +4,15 @@
 
 | Goal | What runs on Cloudflare | What to deploy |
 | --- | --- | --- |
-| Publish the landing page or sample dashboard | Workers Static Assets serve public HTML and sample data. | [Public landing page and sample report](#public-landing-page-and-sample-report) |
 | Share a private audit snapshot | Workers Static Assets serve a generated HTML report behind Cloudflare Access. A new snapshot requires another scan and upload. | [Private audit dashboard](#private-audit-dashboard) |
 | Collect live findings from devices managed by Intune or Jamf | Cloudflare Tunnel can give managed devices an HTTPS route to your fleet server. | [Live fleet with Cloudflare Tunnel](#live-fleet-with-cloudflare-tunnel) and a self-hosted Harness Audit server with PostgreSQL |
 | Run the live fleet on Cloudflare | A Worker serves the dashboard and collector API. D1 stores fleet data. | [Live fleet on Workers and D1](#live-fleet-on-workers-and-d1) |
 
-The two static deployments work on the Cloudflare Free plan and can use `workers.dev`. Their URLs serve HTML snapshots. The collector's `enroll --server` argument requires the HTTPS origin of the live fleet API. [Static asset billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
-
-## Deploy static assets
-
-Run the static deployment commands from the Harness Audit project root with Python 3.11+ and Node.js with npm. On first deployment, Wrangler prompts you to authenticate and may prompt you to set up your account’s `workers.dev` subdomain.
-
-## Public landing page and sample report
-
-```sh
-npx wrangler@4 deploy --config site/wrangler.jsonc
-```
-
-Open the URL printed by Wrangler. This deployment uploads `site/dist/`, which contains the landing page and a synthetic demo. Keep real audit reports in the separate report directory below.
+The private snapshot deployment can use a `workers.dev` address on the Cloudflare Free plan. The collector's `enroll --server` argument requires the HTTPS origin of the live fleet API. [Static asset billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 
 ## Private audit dashboard
+
+Run the commands below from the checkout with Python 3.11+, Node.js, and npm. Wrangler may prompt you to sign in and set up your `workers.dev` subdomain.
 
 Use a separate Worker so you can require sign-in across all report URLs. Cloudflare Zero Trust Free supports up to 50 users on the account. [Cloudflare pricing](https://www.cloudflare.com/plans/zero-trust-services/)
 
