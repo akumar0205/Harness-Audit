@@ -2,6 +2,8 @@
 import csv
 import uuid
 
+from rules import BUILTINS
+
 from .protocol import string
 
 
@@ -48,3 +50,58 @@ def reconcile(path, endpoints):
     covered = sum(row["status"] == "covered" for row in rows)
     return {"covered": covered, "expected": len(rows), "attention_required": covered != len(rows) or bool(unexpected),
             "asset_scopes": rows, "unexpected_collector_ids": unexpected}
+
+
+def reconcile_observed(path, asset_scopes, inventory, approved_versions):
+    """Compare a normalized EDR or installed-software export with observed sources."""
+    scopes = {(row["asset_id"], row["scope"]): row for row in asset_scopes}
+    approved = {}
+    for entry in approved_versions:
+        harness, separator, version = entry.partition("=")
+        if not separator or harness not in BUILTINS or not string(version, 100):
+            raise ValueError("Approved versions must have the form HARNESS=VERSION")
+        approved.setdefault(harness, set()).add(version)
+    observed = set()
+    collectors = {}
+    results = []
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file, strict=True)
+        try:
+            if reader.fieldnames != ["asset_id", "scope", "harness", "version"]:
+                raise ValueError("Observed inventory CSV must have asset_id,scope,harness,version columns")
+            for row in reader:
+                if None in row or any(value is None for value in row.values()):
+                    raise ValueError(f"Invalid observed inventory row {reader.line_num}")
+                asset, scope, harness, version = (row[key].strip() for key in reader.fieldnames)
+                if not (string(asset, 200) and string(scope, 100) and string(harness, 100)
+                        and (not version or string(version, 100))):
+                    raise ValueError(f"Invalid observed inventory row {reader.line_num}")
+                key = (asset, scope, harness, version)
+                if key in observed:
+                    continue
+                observed.add(key)
+                expected = scopes.get((asset, scope))
+                statuses = []
+                if harness not in BUILTINS:
+                    statuses.append("unsupported_harness")
+                if expected is None:
+                    statuses.append("unmapped_scope")
+                elif expected["status"] != "covered":
+                    statuses.append(expected["status"])
+                elif harness in BUILTINS:
+                    collector = expected["collector_id"]
+                    if collector not in collectors:
+                        result = inventory(collector)
+                        collectors[collector] = {
+                            item["harness"] for item in (result or {}).get("sources", [])
+                            if item["status"] == "Scanned"
+                        }
+                    if harness not in collectors[collector]:
+                        statuses.append("harness_not_observed")
+                if harness in approved and version not in approved[harness]:
+                    statuses.append("unapproved_version" if version else "version_unknown")
+                results.append({"asset_id": asset, "scope": scope, "harness": harness, "version": version or None,
+                                "issues": statuses})
+        except csv.Error:
+            raise ValueError(f"Invalid observed inventory CSV on row {reader.line_num}") from None
+    return results

@@ -112,8 +112,9 @@ test("deployable fleet accepts the Python collector report and enforces host and
   const reviewPath = "/api/v1/admin/review";
   assert.equal((await call(ui, reviewPath, { jwt: admin, data: review })).status, 200);
   assert.equal((await overview()).findings.find(item => item.key === finding.key).effective_status, "confirmed_active");
-  const report2 = { ...fixture, sequence: 2, scan_id: crypto.randomUUID(), sources: fixture.sources.map((source, index) =>
-    index === 0 ? { ...source, revision: "b".repeat(64) } : source) };
+  const reviewedSource = fixture.findings.find(item => item.key === finding.key).source;
+  const report2 = { ...fixture, sequence: 2, scan_id: crypto.randomUUID(), sources: fixture.sources.map(source =>
+    source.key === reviewedSource ? { ...source, revision: "b".repeat(64) } : source) };
   assert.equal((await upload(report2)).status, 200);
   assert.equal((await call(ui, reviewPath, { jwt: admin, data: review })).status, 409);
   const partial = { ...fixture, sequence: 3, scan_id: crypto.randomUUID(), sources: fixture.sources.slice(1), findings: [] };

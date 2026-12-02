@@ -269,6 +269,8 @@ def main():
     parser.add_argument("--after", type=int, default=0)
     parser.add_argument("--limit", type=int, default=100)
     parser.add_argument("--inventory", type=Path)
+    parser.add_argument("--observed-harnesses", type=Path, help="Compare normalized EDR or software inventory during reconciliation")
+    parser.add_argument("--approved-version", action="append", default=[], metavar="HARNESS=VERSION")
     args = parser.parse_args()
     if args.command == "finding-events":
         if not integer(args.after, 0, 2**63 - 1) or not integer(args.limit, 1, 500):
@@ -276,12 +278,18 @@ def main():
         print(packed(production().store.finding_events(args.after, args.limit)))
         return
     if args.command == "reconcile":
-        from .coverage import reconcile
+        from .coverage import reconcile, reconcile_observed
         if not args.inventory:
             parser.error("--inventory is required for reconcile")
+        if args.approved_version and not args.observed_harnesses:
+            parser.error("--approved-version requires --observed-harnesses")
         try:
             app = production()
             result = reconcile(args.inventory, app.store.endpoints(app.stale_after))
+            if args.observed_harnesses:
+                result["observed_harnesses"] = reconcile_observed(
+                    args.observed_harnesses, result["asset_scopes"], app.store.inventory, args.approved_version)
+                result["attention_required"] |= any(row["issues"] for row in result["observed_harnesses"])
         except (OSError, ValueError) as error:
             parser.error(str(error))
         print(packed(result))

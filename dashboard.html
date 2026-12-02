@@ -112,7 +112,7 @@ footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-si
   <div class="report-layout">
     <nav aria-label="Report sections">
       <button id="findings-tab" type="button" aria-controls="findings" aria-pressed="true">Findings</button>
-      <button id="inventory-tab" type="button" aria-controls="inventory" aria-pressed="false">Configuration inventory</button>
+      <button id="inventory-tab" type="button" aria-controls="inventory" aria-pressed="false">Source inventory</button>
     </nav>
     <div>
       <section id="findings" aria-labelledby="findings-heading">
@@ -126,8 +126,8 @@ footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-si
         <div id="finding-list"></div>
       </section>
       <section id="inventory" aria-labelledby="inventory-heading" hidden>
-        <h2 id="inventory-heading">Configuration inventory</h2>
-        <p class="muted intro">Expand a source to see the security settings observed in that file.</p>
+        <h2 id="inventory-heading">Source inventory</h2>
+        <p class="muted intro">Expand a source to see the settings or local metadata observed there.</p>
         <div id="source-list"></div>
       </section>
     </div>
@@ -161,7 +161,7 @@ const totals = [
   ["Medium", "medium", report.findings.filter((finding) => finding.severity === "medium").length],
   ["Low", "low", report.findings.filter((finding) => finding.severity === "low").length],
   ["Review", "review", report.findings.filter((finding) => finding.severity === "review").length],
-  ["Config files", "", report.sources.length]
+  ["Sources", "", report.sources.length]
 ];
 for (const [label, name, count] of totals) {
   const metric = element("div", ("metric " + name).trim());
@@ -193,7 +193,7 @@ function renderFindings() {
     let message = "No findings matched these filters.";
     if (!report.findings.length) message = report.sources.length
       ? "No findings matched the enabled checks."
-      : "No configuration files were found. Run the scanner with a workspace or explicit configuration file.";
+      : "No sources were found. Run the scanner with a workspace or explicit configuration file.";
     list.append(element("p", "empty", message));
   }
   for (const finding of matches) {
@@ -217,7 +217,7 @@ function renderFindings() {
 
 function renderSources() {
   const list = byId("source-list");
-  if (!report.sources.length) list.append(element("p", "empty", "No configuration files were found."));
+  if (!report.sources.length) list.append(element("p", "empty", "No sources were found."));
   for (const source of report.sources) {
     const card = element("details");
     const summary = element("summary");

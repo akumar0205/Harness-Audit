@@ -10,7 +10,7 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
   <header><div class="wrap"><a href="/" class="brand"><span aria-hidden="true">≡</span>Harness Audit</a><span id="mode"></span></div></header>
-  <div class="heading"><div class="wrap"><h1>Fleet overview</h1><p>Configuration findings and scan coverage across enrolled collectors.</p></div></div>
+  <div class="heading"><div class="wrap"><div><h1>Fleet overview</h1><p>Review findings and check which collectors are reporting.</p></div><div class="actions"><button type="button" id="export" hidden>Export JSON</button><button type="button" id="refresh">Refresh</button></div></div></div>
   <main class="wrap" id="main">
     <p id="status" role="status">Loading fleet data…</p>
     <dl id="metrics" aria-label="Fleet totals"></dl>
@@ -21,7 +21,7 @@
       </nav>
       <div>
         <section id="findings" aria-labelledby="findings-title">
-          <div class="section-head"><h2 id="findings-title">Findings</h2><div class="actions"><button type="button" id="export" hidden>Export JSON</button> <button type="button" id="refresh">Refresh</button></div></div>
+          <div class="section-head"><h2 id="findings-title">Triage findings</h2></div>
           <div class="filters">
             <input id="search" type="search" aria-label="Search findings" placeholder="Search findings">
             <select id="severity" aria-label="Severity"><option value="">Any severity</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="review">Review</option></select>
@@ -49,6 +49,6 @@
       </div>
     </div>
   </main>
-  <footer><div class="wrap">Findings show settings observed in configuration files. Verify effective settings in the harness before treating a finding as active.</div></footer>
+  <footer><div class="wrap">Findings record observed settings and local state. Open a finding to review its evidence and verification.</div></footer>
 </body>
 </html>

@@ -42,7 +42,31 @@ Run under the account whose user configuration you want to inspect. The collecto
 
 Built-in rules also flag possible inline credentials in selected environment, header, and provider settings. Review findings identify extensions or settings that call for manual assessment. The report contains relative file labels and ordinal identifiers for entries with arbitrary names. Raw credentials, command arguments, and endpoint URLs stay on the scanning host.
 
-The scan is a file-level snapshot. Managed policy, trust, environment settings, CLI flags, and version-specific precedence can change what applies at runtime. The scanner discovers local Claude Code managed settings files and drop-ins automatically. Pass additional configuration files or custom locations explicitly. The scanner does not launch harnesses, resolve substitutions, fetch remote settings, or validate the full vendor schema. One scan can cover multiple workspaces for the current user and explicitly supplied files.
+The scan is a local snapshot. Managed policy, trust, environment settings, CLI flags, and version-specific precedence can change what applies at runtime. Discovery includes local Codex requirements and hooks, Claude Code managed settings and drop-ins, Pi model and saved trust configuration, and local OpenCode and Pi extension entry points. OpenCode MCP checks support both the legacy layout and V2's `mcp.servers`. Pass additional configuration files or custom locations explicitly. The scanner does not launch harnesses, resolve substitutions, fetch remote settings, or validate the full vendor schema. One scan can cover multiple workspaces for the current user and explicitly supplied files.
+
+### V2 security checks
+
+The built-in checks now review Codex permission profiles and writable roots, Claude Code sandbox fallback and exclusions, and outside-directory permissions in OpenCode V2 configuration. OpenCode V2 MCP entries receive the same transport and inline-credential checks as legacy entries. Pi's saved trust decisions warrant review when they authorize project resources without a fresh prompt.
+
+Use the same optional policy flags with `audit.py scan` or `collector.py run`:
+
+| Flag | Checks |
+| --- | --- |
+| `--allow-destination HOST` | Compare explicit model, MCP, and supported telemetry endpoints with exact approved hostnames. Repeat for each approved hostname. |
+| `--allow-package REFERENCE` | Compare OpenCode and Pi package declarations with exact approved references. Repeat for each reference, using pinned versions or commits where supported. |
+| `--allow-code-sha256 HASH` | Compare discovered local extension entry points with approved SHA-256 hashes. Repeat for each approved hash. Imported dependencies require separate review. |
+| `--require-local-codex-policy` | Mark the system Codex requirements file as a required source on devices where it should exist. |
+| `--inspect-local-state` | Check common credential and session stores for POSIX mode exposure, symlinks, and likely sync locations. The collector reads metadata for these stores. |
+| `--max-local-state-days DAYS` | With local-state inspection enabled, flag session artifacts by modification time against the given retention target. |
+
+```sh
+python3 audit.py scan --workspace /path/to/repo \
+  --allow-destination models.example.org \
+  --allow-destination mcp.example.org \
+  --inspect-local-state --max-local-state-days 30
+```
+
+Destination checks cover supported explicit URL fields. Runtime-only overrides, implicit provider destinations, and network traffic require separate verification. Local-state checks report filesystem metadata and leave credential and transcript contents on the endpoint. Teams with an EDR or software inventory export can [compare observed harnesses against collector coverage](docs/enterprise-deploy.md#reconcile-against-device-management).
 
 ## Host the dashboard
 

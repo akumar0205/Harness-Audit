@@ -3,5 +3,5 @@
   "permissions": [
     { "action": "shell", "resource": "*", "effect": "allow" },
   ],
-  "mcp": { "example": { "type": "local", "command": ["example-mcp"] } },
+  "mcp": { "servers": { "example": { "type": "local", "command": ["example-mcp"] } } },
 }

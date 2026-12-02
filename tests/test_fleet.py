@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import io
 import json
 import os
@@ -11,9 +12,9 @@ from unittest.mock import patch
 from urllib.parse import quote_plus
 import uuid
 
-from audit import discover
+from audit import Source, discover
 from collector import fleet_report, origin
-from fleet.coverage import reconcile
+from fleet.coverage import reconcile, reconcile_observed
 from fleet.protocol import digest, packed, validate
 from fleet.server import App
 from fleet.store import MIGRATIONS, Store
@@ -82,7 +83,7 @@ class FleetTest(unittest.TestCase):
         modified = copy.deepcopy(newer)
         modified["findings"][0]["title"] = "Different evidence"
         self.assertEqual(self.send(identity, modified)[0], 409)
-        self.assertEqual(len(self.findings(identity["endpoint_id"])), 7)
+        self.assertEqual(len(self.findings(identity["endpoint_id"])), 8)
         self.assertEqual(self.request("/api/v1/admin/revoke", actor=self.admin_email,
                          body={"endpoint_id": identity["endpoint_id"]}), (200, {"revoked": True}))
         self.assertEqual(self.send(identity, self.report(3))[0], 401)
@@ -243,6 +244,76 @@ class FleetTest(unittest.TestCase):
             findings = {finding["rule"]: finding for finding in self.findings(endpoint)}
             self.assertIsNone(findings["MCP-002"]["resolved_at"])
             self.assertIn("unsupported value shape", findings["SCAN-001"]["why"])
+
+    def test_opencode_v2_mcp_and_policy_findings_are_sanitized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.args.workspace = [root]
+            self.args.allow_destination = ["approved.example.test"]
+            self.args.allow_package = ["approved@1.0.0"]
+            extensions = root / ".opencode/plugins"
+            extensions.mkdir(parents=True)
+            payload = b"// local extension test fixture"
+            (extensions / "private-extension.ts").write_bytes(payload)
+            self.args.allow_code_sha256 = [hashlib.sha256(payload).hexdigest()]
+            (root / "opencode.json").write_text(json.dumps({
+                "permissions": [{"action": "external_directory", "resource": "*", "effect": "deny"}],
+                "plugins": ["private-package"],
+                "providers": {
+                    "private-provider": {"settings": {"baseURL": "https://unapproved-model.example.test"}},
+                    "approved-provider": {"settings": {"baseURL": "https://approved.example.test/v1"}},
+                },
+                "mcp": {"servers": {
+                    "private-mcp": {"url": "http://unapproved-mcp.example.test",
+                                    "headers": {"Authorization": "private-credential"}},
+                    "disabled": {"url": "http://disabled.example.test",
+                                 "headers": {"Authorization": "disabled-credential"}, "disabled": True},
+                }},
+            }))
+            snapshot = self.report(1)
+            self.assertEqual(snapshot["status"], "complete")
+            self.assertCountEqual([row["rule"] for row in snapshot["findings"]],
+                                  ["MCP-002", "CRED-001", "DST-001", "DST-001", "OPC-003", "PKG-001"])
+            for private in ("private-", "unapproved-mcp", "unapproved-model", "disabled.example"):
+                self.assertNotIn(private, packed(snapshot))
+            (extensions / "private-extension.ts").write_bytes(payload + b" changed")
+            updated = self.report(2)
+            self.assertIn("CODE-001", [row["rule"] for row in updated["findings"]])
+
+    def test_observed_inventory_can_flag_unmapped_scopes_and_unapproved_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            observed = Path(directory) / "observed.csv"
+            observed.write_text("asset_id,scope,harness,version\na,developer,Codex,2\na,developer,Pi,1\nb,developer,Codex,1\n")
+            scopes = [{"asset_id": "a", "scope": "developer", "status": "covered", "collector_id": "test"}]
+            result = reconcile_observed(observed, scopes, lambda _: {"sources": [
+                {"harness": "Codex", "status": "Scanned"},
+            ]}, ["Codex=1"])
+            self.assertEqual([row["issues"] for row in result],
+                             [["unapproved_version"], ["harness_not_observed"], ["unmapped_scope"]])
+
+    def test_local_state_uses_metadata_and_omits_names_and_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sessions = root / "sessions"
+            sessions.mkdir()
+            session = sessions / "private-session.jsonl"
+            session.write_text("private-transcript")
+            os.utime(session, (1000, 1000))
+            credentials = root / "auth.json"
+            credentials.write_text("private-token")
+            credentials.chmod(0o644)
+            self.args.inspect_local_state = True
+            self.args.max_local_state_days = 30
+            sources = [Source("Codex", "User", root, Path("sessions"), kind="session"),
+                       Source("Codex", "User", root, Path("auth.json"), kind="credential")]
+            with patch("audit.discover", return_value=iter(sources)):
+                snapshot = self.report(1)
+            self.assertEqual(snapshot["status"], "complete")
+            rules = [row["rule"] for row in snapshot["findings"]]
+            self.assertIn("DATA-003", rules)
+            if os.name == "posix":
+                self.assertIn("DATA-001", rules)
+            self.assertNotIn("private-", packed(snapshot))
 
     def test_policy_layers_invalidate_review_and_malformed_permission_preserves_finding(self):
         identity = self.enroll()

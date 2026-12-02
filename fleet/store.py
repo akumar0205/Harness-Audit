@@ -262,8 +262,10 @@ class Store:
         for finding in report["findings"]:
             key = finding["key"]
             source = sources[finding["source"]]
+            basis = ("filesystem_observation" if finding["rule"] in ("CODE-001", "DATA-001", "DATA-002", "DATA-003", "DATA-004")
+                     else "configuration_file")
             evidence = dict(finding, harness=source["harness"], scope=source["scope"], file=source["file"],
-                            evidence_basis="configuration_file", effective_status="unverified", rule_policy=report["policy"],
+                            evidence_basis=basis, effective_status="unverified", rule_policy=report["policy"],
                             controls=[control for control in source["controls"]
                                       if control["field"] == finding["field"]])
             if source["harness"] in contexts:

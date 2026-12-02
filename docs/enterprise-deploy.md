@@ -104,6 +104,8 @@ docker compose --env-file .env.production -f compose.production.yaml \
 
 The command returns JSON and exits with status 1 when a required scope is missing, stale, or unverified, or when an active collector is absent from the inventory. Keep the asset-to-collector mapping in device management and protect the CSV and output as internal data. A covered scope has a fresh, complete report for its known files.
 
+The self-hosted fleet can also compare an EDR or software inventory export using `--observed-harnesses /path/to/observed.csv`. Supply the files at separate paths available inside the application container. The optional CSV uses `asset_id,scope,harness,version` and matches the first two columns to the expected inventory. Use the harness names shown in the dashboard. To flag releases outside your baseline, pass repeatable arguments such as `--approved-version 'OpenCode=2.2.5'` with your approved versions. The JSON includes unsupported harnesses, unmapped or incomplete scopes, harnesses missing from collector sources, and version policy issues. This is a comparison with the supplied inventory and the collector's latest observations.
+
 ### Replay finding events
 
 Use `GET /api/v1/finding-events?after=0&limit=100` with an authorized SOC session, or use the server CLI from the Docker host for a SIEM job.

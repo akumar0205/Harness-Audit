@@ -6,8 +6,10 @@ const MUTATION = "SELECT 1 FROM endpoints WHERE id=? AND mutation=?";
 const unauthorized = () => new Problem(401, "Invalid or expired collector credential");
 
 function evidenceFor(finding, source, report, contexts) {
+  const basis = ["CODE-001", "DATA-001", "DATA-002", "DATA-003", "DATA-004"].includes(finding.rule)
+    ? "filesystem_observation" : "configuration_file";
   const evidence = { ...finding, harness: source.harness, scope: source.scope, file: source.file,
-    evidence_basis: "configuration_file", rule_policy: report.policy,
+    evidence_basis: basis, rule_policy: report.policy,
     controls: source.controls.filter(control => control.field === finding.field) };
   if (contexts.has(source.harness)) evidence.review_context = contexts.get(source.harness);
   return JSON.stringify(evidence);

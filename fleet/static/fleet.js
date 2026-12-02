@@ -34,15 +34,30 @@ async function api(path, payload, {download = false} = {}) {
 
 function renderMetrics() {
   const values = [
+    ["Open high findings", data.open_high, () => {
+      showView("findings");
+      byId("search").value = "";
+      byId("severity").value = "high";
+      byId("finding-state").value = "open";
+      resetFilters();
+    }],
     ["Active collectors", data.endpoints.filter((item) => !item.revoked_at).length],
     ["Stale collectors", data.endpoints.filter((item) => item.stale).length],
-    ["Open high findings", data.open_high],
     ["Incomplete scans", data.endpoints.filter((item) => !item.revoked_at &&
       ["partial", "failed", "empty", "unverified"].includes(item.scan_status)).length]
   ];
-  byId("metrics").replaceChildren(...values.map(([label, count]) => {
+  byId("metrics").replaceChildren(...values.map(([label, count, action]) => {
     const group = node("div");
-    group.append(node("dt", label), node("dd", count));
+    const term = node("dt");
+    if (action) {
+      const button = node("button", label, "metric-link");
+      button.type = "button";
+      button.addEventListener("click", action);
+      term.append(button);
+    } else {
+      term.textContent = label;
+    }
+    group.append(term, node("dd", count));
     return group;
   }));
 }
@@ -63,11 +78,12 @@ function renderFindings() {
     summary.append(node("span", item.severity, "severity " + item.severity), node("strong", item.title),
       node("small", [item.endpoint, item.harness, item.file].join(" · ")));
     const evidence = node("div", undefined, "evidence");
+    const basis = item.evidence_basis === "filesystem_observation" ? "Local filesystem observation" : "Configuration file observation";
     evidence.append(node("code", [item.rule, item.scope, item.field].join(" · ")),
-      node("p", "Evidence · Configuration file observation"),
+      node("p", "Evidence · " + basis),
       node("p", item.why), node("p", "Remediation · " + item.fix));
     const status = {confirmed_active: "Confirmed active", confirmed_inactive: "Confirmed inactive"};
-    evidence.append(node("p", "Effective setting · " + (status[item.effective_status] || "Unverified")));
+    evidence.append(node("p", "Verification · " + (status[item.effective_status] || "Unverified")));
     if (item.review) evidence.append(node("p", item.review.note + " · " + item.review.by + " · " + when(item.review.at)));
     if (data.admin && item.can_review) evidence.append(reviewForm(item));
     for (const control of item.controls) evidence.append(node("p", "Observed · " + control.value));
@@ -165,10 +181,10 @@ function renderEndpoints() {
 
 async function showInventory(id) {
   const panel = byId("inventory");
-  panel.replaceChildren(node("p", "Loading configuration sources…"));
+  panel.replaceChildren(node("p", "Loading observed sources…"));
   try {
     const result = await api("collectors/" + id);
-    panel.replaceChildren(node("h2", result.label + " configuration"));
+    panel.replaceChildren(node("h2", result.label + " sources"));
     panel.append(node("p", "Sampled · " + when(result.last_sampled) + " · Uploaded · " + when(result.last_received)));
     if (!result.sources.length) panel.append(node("p", "No sources in the latest report."));
     for (const source of result.sources) {
@@ -224,13 +240,15 @@ async function refresh() {
   }
 }
 
+function showView(section) {
+  for (const item of ["findings", "endpoints"]) {
+    byId(item).hidden = item !== section;
+    byId(item + "-tab").setAttribute("aria-pressed", String(item === section));
+  }
+}
+
 for (const section of ["findings", "endpoints"]) {
-  byId(section + "-tab").addEventListener("click", () => {
-    for (const item of ["findings", "endpoints"]) {
-      byId(item).hidden = item !== section;
-      byId(item + "-tab").setAttribute("aria-pressed", String(item === section));
-    }
-  });
+  byId(section + "-tab").addEventListener("click", () => showView(section));
 }
 function resetFilters() {
   page = 1;

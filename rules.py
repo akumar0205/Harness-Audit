@@ -64,16 +64,32 @@ def credentials(values, field, emit):
              "Verify these values locally. Move real credentials to a supported secret reference and rotate any that were shared.")
 
 
-def mcp(config, key, emit, observe, *, pi_commands=False):
+def mcp_servers(config, key, *, opencode=False):
     servers = object_setting(config, key)
+    # V1 permits a server literally named "servers". Its own fields identify it.
+    nested = servers.get("servers")
+    legacy_fields = {"type", "command", "url", "enabled", "environment", "headers", "oauth"}
+    if opencode and "servers" in servers and (
+        not isinstance(nested, dict)
+        or not any(name in legacy_fields and not isinstance(value, dict) for name, value in nested.items())
+    ):
+        return object_setting(servers, "servers"), True
+    return servers, False
+
+
+def mcp(config, key, emit, observe, *, pi_commands=False, opencode=False):
+    servers, v2 = mcp_servers(config, key, opencode=opencode)
+    display_key = key + ".servers" if v2 else key
     if key in config:
-        observe(key, f"{len(servers)} definition(s)")
+        observe(display_key, f"{len(servers)} definition(s)")
     for index, (name, server) in enumerate(servers.items(), 1):
         if not isinstance(server, dict):
             raise InvalidSetting
-        field = f"{key} entry {index}"
+        field = f"{display_key} entry {index}"
         report = scoped(emit, field, (key, name))
-        if setting(server, "enabled", (bool,)) is False:
+        enabled = (setting(server, "disabled", (bool,)) is not True if v2
+                   else setting(server, "enabled", (bool,)) is not False)
+        if not enabled:
             observe(field, "Disabled in this file")
             continue
         if setting(server, "command", (str, list)):
@@ -113,7 +129,33 @@ def mcp(config, key, emit, observe, *, pi_commands=False):
             credentials(values, credential_field, report)
 
 
-def codex(config, _source, emit, observe):
+def codex(config, source, emit, observe):
+    if source.relative.name == "requirements.toml":
+        modes = setting(config, "allowed_sandbox_modes", (list,))
+        profiles = object_setting(config, "allowed_permission_profiles")
+        if modes is not None and any(not isinstance(mode, str) for mode in modes):
+            raise InvalidSetting
+        if any(type(value) is not bool for value in profiles.values()):
+            raise InvalidSetting
+        if profiles.get(":danger-full-access") or "danger-full-access" in (modes or []):
+            emit("CDX-007", "high", "Managed policy allows full access", "Sandbox and permission profile allowlists",
+                 "The local requirements explicitly allow a mode or profile without filesystem isolation.",
+                 "Restrict the managed allowlists and verify the effective policy.")
+        return
+    if object_setting(config, "hooks"):
+        emit("CDX-004", "review", "Lifecycle hooks configured", "hooks",
+             "Codex can invoke configured handlers during a session.",
+             "Compare hook handlers with the approved baseline and verify which hooks load.")
+    permission_profiles = object_setting(config, "permissions")
+    active_profile = setting(config, "default_permissions", (str,))
+    if active_profile == ":danger-full-access":
+        emit("CDX-008", "high", "Default permission profile disables isolation", "default_permissions",
+             "This file selects the full-access permission profile.",
+             "Select an isolated profile and enforce the permitted profiles through managed requirements.")
+    elif active_profile in permission_profiles:
+        emit("CDX-009", "review", "Custom default permission profile", "default_permissions",
+             "This file selects a custom profile that can change filesystem and network access.",
+             "Review the effective profile against approved paths and network access.")
     profiles = object_setting(config, "profiles")
     for prefix, layer, report in named_layers(config, profiles, "profiles", "profiles", emit):
         sandbox = setting(layer, "sandbox_mode", (str,))
@@ -133,6 +175,13 @@ def codex(config, _source, emit, observe):
                  "When active, Codex does not prompt for approval. A restricted sandbox can still block actions.",
                  "Use on-request for interactive escalation or document the controls around unattended use.")
         workspace_write = object_setting(layer, "sandbox_workspace_write")
+        roots = setting(workspace_write, "writable_roots", (list,)) or []
+        if any(not isinstance(root, str) for root in roots):
+            raise InvalidSetting
+        if roots:
+            report("CDX-005", "review", "Additional writable roots configured", "sandbox_workspace_write.writable_roots",
+                   "The workspace sandbox can give the agent write access outside its normal workspace.",
+                   "Review the effective writable roots against approved locations.")
         if setting(workspace_write, "network_access", (bool,)) is not None:
             observe(prefix + "sandbox_workspace_write.network_access",
                     "Enabled" if workspace_write["network_access"] else "Disabled")
@@ -142,6 +191,10 @@ def codex(config, _source, emit, observe):
                  "This setting allows network access when the workspace-write sandbox is active.",
                  "Disable network access where feasible or enforce an egress policy outside the harness.")
     mcp(config, "mcp_servers", emit, observe)
+    if setting(object_setting(config, "otel"), "log_user_prompt", (bool,)) is True:
+        emit("CDX-006", "review", "Prompt logging enabled", "otel.log_user_prompt",
+             "Telemetry can include prompt text when an exporter is active.",
+             "Verify the exporter and disable prompt text collection unless organizational policy allows it.")
     for index, (name, provider) in enumerate(object_setting(config, "model_providers").items(), 1):
         if not isinstance(provider, dict):
             raise InvalidSetting
@@ -181,6 +234,19 @@ def claude(config, source, emit, observe):
         emit("CLD-003", "medium", "Shell sandbox explicitly disabled", "sandbox.enabled",
              "This file requests that filesystem and network sandboxing for Bash be disabled.",
              "Enable sandboxing where supported and verify isolation under managed policy.")
+    fail_closed = setting(sandbox, "failIfUnavailable", (bool,))
+    allow_outside = setting(sandbox, "allowUnsandboxedCommands", (bool,))
+    excluded = setting(sandbox, "excludedCommands", (list,)) or []
+    if any(not isinstance(command, str) for command in excluded):
+        raise InvalidSetting
+    if enabled is True and (fail_closed is not True or allow_outside is not False):
+        emit("CLD-006", "medium", "Shell sandbox can fall back to unsandboxed execution", "sandbox",
+             "This layer enables the sandbox without explicitly blocking startup fallback and unsandboxed retries.",
+             "Verify the merged policy. Require sandbox availability and block unsandboxed retries where isolation is required.")
+    if excluded:
+        emit("CLD-007", "review", "Commands excluded from the shell sandbox", "sandbox.excludedCommands",
+             "Configured exclusions can run outside Bash isolation when effective.",
+             "Compare exclusions against the approved baseline and verify the merged sandbox policy.")
     if setting(config, "enableAllProjectMcpServers", (bool,)) is True:
         observe("enableAllProjectMcpServers", "Enabled")
         emit("CLD-004", "medium", "Project MCP servers are broadly approved", "enableAllProjectMcpServers",
@@ -196,6 +262,16 @@ def claude(config, source, emit, observe):
 
 
 def opencode(config, _source, emit, observe):
+    _, v2_mcp = mcp_servers(config, "mcp", opencode=True)
+    if v2_mcp or "permissions" in config or "agents" in config:
+        outside = None
+        for rule in setting(config, "permissions", (list,)) or []:
+            if isinstance(rule, dict) and rule.get("action") in ("*", "external_directory") and rule.get("resource") == "*":
+                outside = rule.get("effect")
+        if outside is None:
+            emit("OPC-004", "review", "No blanket outside-directory restriction in this file", "permissions",
+                 "OpenCode V2 permits outside-directory access by default. This file has no blanket rule for that boundary.",
+                 "Verify merged permissions, including agent overrides. Require approval or deny outside-directory access where policy calls for it.")
     agents = object_setting(config, "agents") or object_setting(config, "agent")
     for prefix, layer, report in named_layers(config, agents, "Agent", "agents", emit):
         legacy = setting(layer, "permission", (str, dict))
@@ -236,13 +312,37 @@ def opencode(config, _source, emit, observe):
             raise InvalidSetting
         report = scoped(emit, f"Provider entry {index} / ", ("providers", name))
         credentials(object_setting(provider, "options"), "options", report)
-    mcp(config, "mcp", emit, observe)
+        credentials(object_setting(provider, "settings"), "settings", report)
+        credentials(object_setting(provider, "headers"), "headers", report)
+    mcp(config, "mcp", emit, observe, opencode=True)
 
 
 def pi(config, source, emit, observe):
+    if source.relative.name == "trust.json":
+        if any(value is not None and type(value) is not bool for value in config.values()):
+            raise InvalidSetting
+        count = sum(value is True for value in config.values())
+        observe("Saved project trust approvals", count)
+        if count:
+            emit("PI-006", "review", "Saved project trust approvals", "Saved project trust approvals",
+                 "Previously approved project paths can load protected project resources without a new prompt.",
+                 "Review saved decisions locally, including inherited approvals for parent directories.")
+        return
     if source.relative.name == "mcp.json":
         mcp(config, "mcpServers", emit, observe, pi_commands=True)
         return
+    if source.relative.name == "models.json":
+        for index, (name, provider) in enumerate(object_setting(config, "providers").items(), 1):
+            if not isinstance(provider, dict):
+                raise InvalidSetting
+            report = scoped(emit, f"Provider entry {index} / ", ("providers", name))
+            credentials(provider, "provider settings", report)
+            credentials(object_setting(provider, "headers"), "headers", report)
+        return
+    if setting(config, "sessionDir", (str,)):
+        emit("PI-007", "review", "Custom Pi session storage configured", "sessionDir",
+             "Pi can write session data to a custom path, including a path supplied by a project.",
+             "Verify who can access the destination and how retention is enforced.")
 
     if source.scope == "User":
         trust = setting(config, "defaultProjectTrust", (str,))
@@ -282,6 +382,80 @@ def pi(config, source, emit, observe):
 
 
 BUILTINS = {"Codex": codex, "Claude Code": claude, "OpenCode": opencode, "Pi": pi}
+
+
+def destination_host(value):
+    try:
+        endpoint = urlsplit(value)
+        if endpoint.scheme in ("http", "https"):
+            return (endpoint.hostname or "").lower().rstrip(".")
+    except ValueError:
+        pass
+    return ""
+
+
+def destination_checks(config, source, allowed, emit):
+    def check(value, kind, field, subject):
+        if value and destination_host(value) not in allowed:
+            emit("DST-001", "high", f"{kind} destination outside the allowlist", field,
+                 "The configured endpoint could not be matched to an approved host.",
+                 "Verify the destination locally and move the integration to an approved endpoint.", subject)
+
+    harness = source.harness
+    mcp_key = {"Codex": "mcp_servers", "Claude Code": "mcpServers", "OpenCode": "mcp", "Pi": "mcpServers"}[harness]
+    if harness != "Pi" or source.relative.name == "mcp.json":
+        servers, v2 = mcp_servers(config, mcp_key, opencode=harness == "OpenCode")
+        for index, (name, server) in enumerate(servers.items(), 1):
+            if not isinstance(server, dict):
+                raise InvalidSetting
+            enabled = server.get("disabled") is not True if v2 else server.get("enabled") is not False
+            if enabled:
+                check(setting(server, "url", (str,)), "MCP", f"MCP entry {index}", ("mcp", name))
+    if harness == "Codex" and source.relative.suffix == ".toml" and source.relative.name != "requirements.toml":
+        check(setting(config, "openai_base_url", (str,)), "Model provider", "openai_base_url", ("provider", "openai_base_url"))
+        for index, (name, provider) in enumerate(object_setting(config, "model_providers").items(), 1):
+            check(setting(provider, "base_url", (str,)), "Model provider", f"Provider entry {index}", ("provider", name))
+        otel = object_setting(config, "otel")
+        for key in ("exporter", "trace_exporter", "metrics_exporter"):
+            for transport, options in mapping(otel.get(key)).items():
+                if transport in ("otlp-http", "otlp-grpc") and isinstance(options, dict):
+                    check(setting(options, "endpoint", (str,)), "Telemetry", f"otel.{key}", ("telemetry", key, transport))
+    if harness == "OpenCode" or (harness == "Pi" and source.relative.name == "models.json"):
+        providers = object_setting(config, "providers") or object_setting(config, "provider")
+        for index, (name, provider) in enumerate(providers.items(), 1):
+            if not isinstance(provider, dict):
+                raise InvalidSetting
+            if harness == "OpenCode":
+                for section in ("options", "settings"):
+                    options = object_setting(provider, section)
+                    check(setting(options, "baseURL", (str,)), "Model provider", f"Provider entry {index} / {section}",
+                          ("provider", name, section))
+            else:
+                check(setting(provider, "baseUrl", (str,)), "Model provider", f"Provider entry {index}", ("provider", name))
+    if harness == "Claude Code":
+        env = object_setting(config, "env")
+        for key in ("ANTHROPIC_BASE_URL", "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+                    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"):
+            kind = "Model provider" if key == "ANTHROPIC_BASE_URL" else "Telemetry"
+            check(setting(env, key, (str,)), kind, key, ("env", key))
+
+
+def package_checks(config, source, allowed, emit):
+    if source.harness == "Pi" and source.relative.name not in ("mcp.json", "models.json", "trust.json"):
+        packages = ((item, "source") for item in setting(config, "packages", (list,)) or [])
+    elif source.harness == "OpenCode":
+        packages = ((item, "package") for key in ("plugins", "plugin")
+                    for item in setting(config, key, (list,)) or [])
+    else:
+        return
+    for index, (item, key) in enumerate(packages, 1):
+        reference = item if isinstance(item, str) else mapping(item).get(key)
+        if not isinstance(reference, str) or not reference.strip():
+            raise InvalidSetting
+        if reference not in allowed:
+            emit("PKG-001", "high", "Configured package outside the allowlist", f"Package entry {index}",
+                 "The declared package reference does not exactly match an approved reference.",
+                 "Review the package source and pin it to an approved release before loading it.", ("package", reference))
 
 
 def custom_rule(config, emit, observe, rule):

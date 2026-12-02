@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from urllib.parse import urlsplit
 
-from rules import BUILTINS, SEVERITY, InvalidSetting, read_rule_pack
+from rules import BUILTINS, SEVERITY, InvalidSetting, destination_checks, package_checks, read_rule_pack
 
 MAX_BYTES = 2 * 1024 * 1024
 ASSET_DIR = Path(__file__).resolve().parent
@@ -31,6 +31,7 @@ class Source:
     root: Path
     relative: Path
     optional: bool = True
+    kind: str = "config"
 
     @property
     def label(self):
@@ -114,9 +115,15 @@ def claude_managed_root():
     return Path("/etc/claude-code")
 
 
+def codex_managed_root():
+    if os.name == "nt":
+        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "OpenAI" / "Codex"
+    return Path("/etc/codex")
+
+
 def discover(args):
-    def at(harness, scope, root, *paths):
-        return [Source(harness, scope, root, Path(path)) for path in paths]
+    def at(harness, scope, root, *paths, kind="config"):
+        return [Source(harness, scope, root, Path(path), kind=kind) for path in paths]
 
     if not args.workspace_only:
         home = Path.home()
@@ -125,10 +132,16 @@ def discover(args):
         xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config").expanduser()
         opencode = xdg / "opencode"
         pi_dir = Path(os.environ.get("PI_CODING_AGENT_DIR") or home / ".pi" / "agent").expanduser()
-        yield from at("Pi", "User", pi_dir, "settings.json", "mcp.json")
-        yield from at("Codex", "User", codex, "config.toml")
+        yield from at("Pi", "User", pi_dir, "settings.json", "mcp.json", "models.json", "trust.json")
+        yield from at("Pi", "User", pi_dir, "extensions", kind="code")
+        yield from at("Codex", "User", codex, "config.toml", "hooks.json")
+        managed_codex = codex_managed_root()
+        yield from at("Codex", "Managed", managed_codex, "config.toml", "hooks.json")
+        yield Source("Codex", "Managed", managed_codex, Path("requirements.toml"),
+                     optional=not getattr(args, "require_local_codex_policy", False))
         yield from at("Claude Code", "User", claude, "settings.json")
-        yield from at("Claude Code", "User state", home, ".claude.json")
+        claude_state = claude if os.environ.get("CLAUDE_CONFIG_DIR") else home
+        yield from at("Claude Code", "User state", claude_state, ".claude.json")
         claude_managed = claude_managed_root()
         yield from at("Claude Code", "Managed", claude_managed, "managed-settings.json", "managed-mcp.json")
         try:
@@ -141,6 +154,7 @@ def discover(args):
                       *(Path("managed-settings.d") / name for name in drop_ins))
 
         yield from at("OpenCode", "User", opencode, "opencode.json", "opencode.jsonc")
+        yield from at("OpenCode", "User", opencode, "plugin", "plugins", kind="code")
         if sys.platform == "darwin":
             managed = Path("/Library/Application Support/opencode")
         elif os.name == "nt":
@@ -151,22 +165,168 @@ def discover(args):
         if os.environ.get("OPENCODE_CONFIG_DIR"):
             extra = Path(os.environ["OPENCODE_CONFIG_DIR"]).expanduser()
             yield from at("OpenCode", "Custom directory", extra, "opencode.json", "opencode.jsonc")
+            yield from at("OpenCode", "Custom directory", extra, "plugin", "plugins", kind="code")
         if os.environ.get("OPENCODE_CONFIG"):
             path = Path(os.environ["OPENCODE_CONFIG"]).expanduser()
             yield Source("OpenCode", "Environment path", path.parent, Path(path.name), False)
+        if getattr(args, "inspect_local_state", False):
+            xdg_data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share").expanduser()
+            opencode_data = xdg_data / "opencode"
+            yield from at("Codex", "User", codex, "auth.json", kind="credential")
+            yield from at("Codex", "User", codex, "sessions", "archived_sessions", "history.jsonl", kind="session")
+            yield from at("Claude Code", "User", claude, "projects", "file-history", "history.jsonl", kind="session")
+            yield from at("OpenCode", "User", opencode_data, "auth.json", "opencode.db", kind="credential")
+            yield from at("Pi", "User", pi_dir, "auth.json", kind="credential")
+            yield from at("Pi", "User", pi_dir, "sessions", kind="session")
     for index, workspace in enumerate(args.workspace or [Path.cwd()], 1):
         if not workspace.is_dir():
             raise ValueError(f"Workspace {index} is not a directory")
         scope = f"Workspace {index}"
-        yield from at("Codex", scope, workspace, ".codex/config.toml")
+        yield from at("Codex", scope, workspace, ".codex/config.toml", ".codex/hooks.json")
         yield from at("Pi", scope, workspace, ".pi/settings.json", ".pi/mcp.json")
+        yield from at("Pi", scope, workspace, ".pi/extensions", kind="code")
         yield from at("Claude Code", scope, workspace, ".claude/settings.json",
                       ".claude/settings.local.json", ".mcp.json")
         yield from at("OpenCode", scope, workspace, "opencode.json", "opencode.jsonc",
                       ".opencode/opencode.json", ".opencode/opencode.jsonc")
+        yield from at("OpenCode", scope, workspace, ".opencode/plugin", ".opencode/plugins", kind="code")
     for index, (harness, filename) in enumerate(args.config, 1):
         path = Path(filename).expanduser()
         yield Source(harness, f"Explicit file {index}", path.parent, Path(path.name), False)
+
+
+def add_soc_options(parser):
+    parser.add_argument("--allow-destination", metavar="HOST", action="append", default=[],
+                        help="Check explicit destinations against these exact hostnames (repeatable)")
+    parser.add_argument("--allow-code-sha256", metavar="HASH", action="append", default=[],
+                        help="Check discovered local extension entry points against these SHA-256 hashes (repeatable)")
+    parser.add_argument("--allow-package", metavar="REFERENCE", action="append", default=[],
+                        help="Check Pi and OpenCode package declarations against exact references (repeatable)")
+    parser.add_argument("--inspect-local-state", action="store_true",
+                        help="Inspect common local session and credential stores using filesystem metadata")
+    parser.add_argument("--require-local-codex-policy", action="store_true",
+                        help="Mark the system Codex requirements file as required coverage")
+    parser.add_argument("--max-local-state-days", type=int, metavar="DAYS",
+                        help="Flag session files older than this many days (requires --inspect-local-state)")
+
+
+def soc_policy(args):
+    hosts = {host.lower().rstrip(".") for host in getattr(args, "allow_destination", [])}
+    hashes = {value.lower() for value in getattr(args, "allow_code_sha256", [])}
+    packages = set(getattr(args, "allow_package", []))
+    retention = getattr(args, "max_local_state_days", None)
+    if getattr(args, "require_local_codex_policy", False) and args.workspace_only:
+        raise ValueError("Local Codex policy discovery requires a user-scope scan.")
+    if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host) for host in hosts):
+        raise ValueError("Destination allowlist entries must be exact DNS names or IPv4 addresses.")
+    if any(not re.fullmatch(r"[a-f0-9]{64}", value) for value in hashes):
+        raise ValueError("Extension allowlist entries must be SHA-256 hashes.")
+    if any(not value.strip() or len(value) > 2048 for value in packages):
+        raise ValueError("Package allowlist entries must be nonempty references up to 2048 characters.")
+    if retention is not None and (not 1 <= retention <= 36500 or not getattr(args, "inspect_local_state", False)):
+        raise ValueError("Supply 1 to 36500 retention days with --inspect-local-state.")
+    return hosts, hashes, packages, retention
+
+
+def expired_sessions(path, metadata, cutoff):
+    if stat.S_ISREG(metadata.st_mode):
+        return int(metadata.st_mtime < cutoff)
+
+    def fail(error):
+        raise error
+
+    expired = inspected = 0
+    for root, directories, files in os.walk(path, onerror=fail, followlinks=False):
+        inspected += len(directories) + len(files)
+        if inspected > 10000:
+            raise ValueError("Session store exceeds the metadata inspection limit")
+        for name in files:
+            info = (Path(root) / name).lstat()
+            if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                expired += 1
+    return expired
+
+
+def inspect_state(source, path, metadata, retention, report, observe):
+    age_count = 0
+    if any(part.casefold() in ("cloudstorage", "mobile documents", "dropbox", "onedrive")
+           or part.casefold().startswith("onedrive - ") for part in path.absolute().parts):
+        report("DATA-004", "review", "Sensitive local state is in a potential sync directory", "Storage location",
+               "The store path matches a common cloud-sync folder convention.",
+               "Verify whether the store is synced and review who can access the copies.")
+    if stat.S_ISLNK(metadata.st_mode):
+        report("DATA-002", "review", "Sensitive local state uses a symlink", "Storage location",
+               "The effective access and retention depend on the target location.",
+               "Review the destination and its access controls on the endpoint.")
+    elif not (stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)):
+        raise ValueError("Unsupported state file type")
+    else:
+        if os.name == "posix":
+            mode = stat.S_IMODE(metadata.st_mode)
+            observe("POSIX mode", f"{mode:04o}")
+            if mode & (0o077 if stat.S_ISDIR(metadata.st_mode) else 0o066):
+                report("DATA-001", "review", "Sensitive local state grants group or other access", "POSIX mode",
+                       "Mode bits grant access beyond the owner. Directory traversal and ACLs also affect who can reach the data.",
+                       "Verify effective access and restrict the store to the intended account.")
+        if source.kind == "session" and retention is not None:
+            cutoff = datetime.now(timezone.utc).timestamp() - retention * 86400
+            try:
+                age_count = expired_sessions(path, metadata, cutoff)
+            except FileNotFoundError as error:
+                raise ValueError("Session store changed during inspection") from error
+            if age_count:
+                observe("Files older than retention target", age_count)
+                report("DATA-003", "medium", "Local session files exceed retention target", "File modification time",
+                       "Files in this store have modification times older than the configured threshold.",
+                       "Confirm the retention policy and use the harness-supported cleanup method.")
+    return f"{metadata.st_mode}:{age_count}".encode()
+
+
+def inspect_code(source, path, metadata, hashes, report, observe):
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise ValueError("Extension directory is not a real directory")
+    entries = []
+    with os.scandir(path) as directory:
+        for index, entry in enumerate(directory):
+            if index >= 256:
+                raise ValueError("Extension directory exceeds the inspection limit")
+            candidate = Path(entry.path)
+            if candidate.suffix in (".ts", ".js") and not entry.is_dir(follow_symlinks=False):
+                entries.append(candidate)
+            elif source.harness == "Pi" and entry.is_dir(follow_symlinks=False):
+                entrypoint = candidate / "index.ts"
+                if entrypoint.exists() or entrypoint.is_symlink():
+                    entries.append(entrypoint)
+    if not entries:
+        return b"[]"
+    observe("Local extension entry points", len(entries))
+    fingerprints = []
+    total = 0
+    for entry in sorted(entries):
+        fingerprint = None
+        if not entry.is_symlink() and entry.resolve().is_relative_to(path.resolve()):
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            try:
+                with os.fdopen(os.open(entry, flags), "rb") as handle:
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_BYTES:
+                        raise ValueError("Unsupported extension entry point")
+                    content = handle.read(MAX_BYTES + 1)
+            except FileNotFoundError as error:
+                raise ValueError("Extension directory changed during inspection") from error
+            total += len(content)
+            if len(content) > MAX_BYTES or total > 8 * MAX_BYTES:
+                raise ValueError("Extension directory exceeds the byte limit")
+            fingerprint = hashlib.sha256(content).hexdigest()
+        fingerprints.append((entry.relative_to(path).as_posix(), fingerprint))
+    unapproved = sum(fingerprint not in hashes for _, fingerprint in fingerprints)
+    if unapproved:
+        evidence = (f"{unapproved} entry point(s) do not match the supplied allowlist."
+                    if hashes else "The harness can load these local extension entry points.")
+        report("CODE-001", "medium" if hashes else "review", "Local extension entry points require review",
+               "Local extension directory", evidence,
+               "Review the entry points and their dependencies locally. Compare entry-point hashes with approved versions.")
+    return json.dumps(fingerprints).encode()
 
 
 def load_packs(args):
@@ -181,6 +341,7 @@ def load_packs(args):
 
 
 def scan(args, packs, source_identity=None, opaque=None):
+    allowed_hosts, allowed_hashes, allowed_packages, retention = soc_policy(args)
     sources = []
     findings = []
     seen = set()
@@ -208,11 +369,25 @@ def scan(args, packs, source_identity=None, opaque=None):
             row["controls"].append({"field": field, "value": str(value)})
 
         try:
-            config, contents = read_config(source)
-            if source.harness in BUILTINS:
-                BUILTINS[source.harness](config, source, report, observe)
-            for rule in packs.get(source.harness, []):
-                rule(config, report, observe)
+            if source.kind == "config":
+                config, contents = read_config(source)
+                if source.harness in BUILTINS:
+                    BUILTINS[source.harness](config, source, report, observe)
+                    if allowed_hosts:
+                        destination_checks(config, source, allowed_hosts, report)
+                    if allowed_packages:
+                        package_checks(config, source, allowed_packages, report)
+                for rule in packs.get(source.harness, []):
+                    rule(config, report, observe)
+            else:
+                path = source.root / source.relative
+                if not path.parent.resolve().is_relative_to(source.root.resolve()):
+                    raise ValueError("Path resolves outside its scan root")
+                metadata = path.lstat()
+                if source.kind == "code":
+                    contents = inspect_code(source, path, metadata, allowed_hashes, report, observe)
+                else:
+                    contents = inspect_state(source, path, metadata, retention, report, observe)
         except FileNotFoundError:
             if source.optional:
                 sources.pop()
@@ -225,7 +400,8 @@ def scan(args, packs, source_identity=None, opaque=None):
         except InvalidSetting:
             reason = "A setting used by the scanner has an unsupported value shape."
         except (ValueError, RuntimeError):
-            reason = "Invalid syntax or unsupported input. Supported files are regular TOML, JSON, or JSONC files up to 2 MiB inside their scan root."
+            reason = ("Invalid syntax or unsupported configuration input inside the scan root."
+                      if source.kind == "config" else "Unsupported local artifact, target, or inspection limit.")
         else:
             row["status"] = "Scanned"
             if opaque is not None:
@@ -312,6 +488,7 @@ def main():
     scan_parser.add_argument("--workspace-only", action="store_true", help="Skip automatic user-scope discovery")
     scan_parser.add_argument("--config", nargs=2, metavar=("HARNESS", "FILE"), action="append", default=[])
     scan_parser.add_argument("--rules", type=Path, action="append", default=[], help="Add JSON rule pack")
+    add_soc_options(scan_parser)
     scan_parser.add_argument("--output", type=Path, default=Path("report/index.html"))
     scan_parser.add_argument("--json-output", type=Path, help="Also write sanitized report JSON")
     scan_parser.add_argument("--fail-on", choices=SEVERITY, help="Exit 1 at this severity or higher after writing report")

@@ -98,6 +98,14 @@ def fleet_report(args, key, sequence):
               "policy": digest("builtin-v1"), "status": "failed", "sources": [], "findings": []}
     try:
         policy_parts = ["builtin-v1"]
+        hosts, hashes, packages, retention = audit.soc_policy(args)
+        inspect_state = getattr(args, "inspect_local_state", False)
+        require_codex_policy = getattr(args, "require_local_codex_policy", False)
+        if hosts or hashes or packages or inspect_state or require_codex_policy:
+            policy_parts.append(packed({"allowed_hosts": sorted(hosts), "allowed_code": sorted(hashes),
+                                        "allowed_packages": sorted(packages),
+                                        "inspect_local_state": inspect_state, "retention_days": retention,
+                                        "require_local_codex_policy": require_codex_policy}))
         for path in args.rules:
             with path.open("rb") as handle:
                 contents = handle.read(audit.MAX_BYTES + 1)
@@ -202,6 +210,7 @@ def main():
     scan.add_argument("--workspace-only", action="store_true")
     scan.add_argument("--config", nargs=2, metavar=("HARNESS", "FILE"), action="append", default=[])
     scan.add_argument("--rules", type=Path, action="append", default=[])
+    audit.add_soc_options(scan)
     args = parser.parse_args()
     try:
         if args.command == "run":
