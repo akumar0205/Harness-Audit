@@ -65,6 +65,10 @@ def main():
         overview = json.loads(call(admin, "/api/v1/overview")[1])
         endpoint = next(item for item in overview["endpoints"] if item["label"] == "Packaged collector")
         assert endpoint["expected_count"] == 3 and endpoint["scan_status"] == "complete"
+        expected_rules = ["CDX-001", "CDX-002", "CLD-002", "CLD-003", "MCP-001", "MCP-002",
+                          "OPC-001", "OPC-004"]
+        observed_rules = sorted(item["rule"] for item in overview["findings"])
+        assert observed_rules == expected_rules, observed_rules
         status, payload = call(admin, "/api/v1/admin/rotation", body={"endpoint_id": endpoint["id"]})
         assert status == 200
         subprocess.run(command + ["rotate"], input=json.loads(payload)["token"] + "\n",
@@ -72,7 +76,9 @@ def main():
         subprocess.run(run, check=True, env=env)
         refreshed = json.loads(call(admin, "/api/v1/overview")[1])
         assert [item["id"] for item in refreshed["endpoints"]] == [endpoint["id"]]
-        assert len(refreshed["findings"]) == 7
+        before = sorted((item["key"], item["rule"]) for item in overview["findings"])
+        after = sorted((item["key"], item["rule"]) for item in refreshed["findings"])
+        assert after == before, (before, after)
     print("Verified TLS, signed OIDC login, SOC group and role enforcement, and packaged collector rotation.")
 
 
