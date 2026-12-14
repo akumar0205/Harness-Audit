@@ -1,6 +1,7 @@
 {$HARNESS_HOST} {
     header Strict-Transport-Security "max-age=31536000"
 
+    respond /device/* 404
     @collector {
         method POST
         path /api/v1/enroll /api/v1/reports /api/v1/rotate
@@ -17,6 +18,8 @@
         reverse_proxy oauth2:4180 {
             header_up -X-Forwarded-Email
             header_up -X-Forwarded-Groups
+            header_up -X-Device-Gateway
+            header_up -X-Device-Fingerprint
             header_up X-Audit-Gateway-Token {$HARNESS_GATEWAY_TOKEN}
         }
     }

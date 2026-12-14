@@ -8,7 +8,7 @@ import uuid
 from rules import SEVERITY
 
 VERSION = 2
-COLLECTOR_VERSION = "0.3.0"
+COLLECTOR_VERSION = "0.4.0"
 MAX_BODY = 2 * 1024 * 1024
 HEX = re.compile(r"[a-f0-9]{64}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -53,7 +53,8 @@ def sample_time(value):
 
 
 def validate(report):
-    if not fields(report, "schema_version scan_id sequence sampled_at collector_version policy status sources findings"):
+    extra = " discovery" if isinstance(report, dict) and "discovery" in report else ""
+    if not fields(report, "schema_version scan_id sequence sampled_at collector_version policy status sources findings" + extra):
         raise ValueError("Invalid report fields")
     if type(report["schema_version"]) is not int or report["schema_version"] not in (1, VERSION):
         raise ValueError("Unsupported schema version")
@@ -73,6 +74,12 @@ def validate(report):
             or len(findings) > 3000 or status not in ("complete", "partial", "empty", "failed")
             or (status in ("empty", "failed") and (sources or findings))):
         raise ValueError("Invalid scan coverage")
+    discovery = report.get("discovery", {})
+    if extra and (not fields(discovery, "roots discovered excluded inaccessible truncated")
+                  or not all(integer(count, 0, 100000) for count in discovery.values())
+                  or discovery["truncated"] > 1):
+        raise ValueError("Invalid discovery summary")
+    incomplete = discovery.get("truncated") or discovery.get("inaccessible")
     source_status = {}
     for source in sources:
         source_fields = "key harness scope file status controls"
@@ -90,8 +97,8 @@ def validate(report):
                or not string(control["value"], 300) for control in source["controls"]):
             raise ValueError("Invalid control")
         source_status[source["key"]] = source["status"]
-    if (status == "complete" and "Unreadable" in source_status.values()
-            or status == "partial" and "Unreadable" not in source_status.values()):
+    if (status == "complete" and (incomplete or "Unreadable" in source_status.values())
+            or status == "partial" and not incomplete and "Unreadable" not in source_status.values()):
         raise ValueError("Scan status conflicts with source coverage")
     keys = set()
     for finding in findings:

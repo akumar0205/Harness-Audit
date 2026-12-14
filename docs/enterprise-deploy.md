@@ -2,6 +2,8 @@
 
 The live fleet tracks one organization per deployment. Choose [Cloudflare Workers and D1](../cloudflare/README.md#live-fleet-on-workers-and-d1) to host the live API and dashboard on Cloudflare, or use the self-hosted PostgreSQL and OIDC stack below. A self-hosted fleet can use an internal HTTPS hostname or [Cloudflare Tunnel](../cloudflare/README.md#live-fleet-with-cloudflare-tunnel). Device management and per-user collector enrollment apply to both backends. Use the collector hostname from the deployment you choose.
 
+See [collector 0.4 operations](operations.md) for device certificates, native builds, discovery limits, policy assignments, triage roles, and alert forwarding.
+
 ## Evaluate on localhost
 
 From the repository root, run:
@@ -45,7 +47,7 @@ To distribute one file, run `python3 deploy/package_collector.py` and use `pytho
 - On Linux, adapt the [systemd user units](../deploy/endpoint/) to the local Python and workspace paths. Install them under the user's `~/.config/systemd/user/` and run `systemctl --user daemon-reload` followed by `systemctl --user enable --now harness-audit.timer`.
 - On macOS, fill the absolute paths in the [LaunchAgent example](../deploy/endpoint/org.harnessaudit.collector.plist). Install it under the user’s `~/Library/LaunchAgents/` and load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.harnessaudit.collector.plist`.
 - On Windows, enroll and run under the intended account with `py -3.11`. For a pilot, create a [Task Scheduler task](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtask?view=windowsserver2025-ps) that runs only when that user is logged on. Set the program to the full path to `python.exe` and the arguments to `"C:\Tools\HarnessAudit\harness-audit.pyz" run --workspace "C:\Work\Project"`. Set a recurring trigger and run the task once to verify a fresh report. Keep the installed executable and collector state under appropriate NTFS access controls. Use separate enrollment and scheduled tasks for each required user context.
-- The next scheduled invocation retries queued reports. The queue retains at most ten snapshots. Permanent invalid-payload responses are logged and discarded so a bad queued scan cannot block a newer one. Authentication or transport failures preserve the queued report.
+- The next scheduled invocation retries queued reports. The queue retains at most 168 snapshots. Permanent invalid-payload responses are logged and discarded so a bad queued scan cannot block a newer one. Authentication or transport failures preserve the queued report.
 - To rotate a credential, select **Rotate credential** for the existing collector, then run `python3 collector.py rotate` against that collector’s existing state. Supply the 15-minute grant through standard input or `HARNESS_ROTATION_TOKEN`. The former credential stops working when rotation succeeds. The endpoint ID, scan sequence, and source identities stay the same. If a response is lost, retry with the same grant. Revoke only when retiring a collector or ending its access immediately.
 
 ## Roll out with device management
@@ -70,7 +72,7 @@ Package the zipapp and any required runtime using your standard macOS packaging 
 
 ### Unattended enrollment
 
-The current product uses administrator-issued enrollment tokens. A fully unattended rollout needs a separate provisioner that can identify the intended device and user and deliver a unique, short-lived token just before enrollment. The collector accepts the token on standard input or through the `HARNESS_ENROLLMENT_TOKEN` environment variable for the one enrollment process. Keep administrator credentials on the provisioning side. Bulk token issuance and native Intune or Jamf enrollment are future integration work.
+Self-hosted fleets can use the [managed certificate gateway](operations.md#managed-devices) for unattended provisioning. Workers and standard deployments use the short-lived grants above. Package distribution and device identity provisioning remain under your MDM administrator's control.
 
 ## Verify coverage and triage findings
 
@@ -78,9 +80,9 @@ The current product uses administrator-issued enrollment tokens. A fully unatten
 - **Sources scanned / expected** compares successfully scanned files with the baseline. Empty, partial, failed, and legacy unverified scans stay separate. A delayed upload does not refresh the last complete scan. Review **Last upload** separately from the sampled time shown under **View sources**.
 - A missing or unassessable source leaves previous findings open. The collector marks a file unassessable when settings used by a rule have unsupported types. Reassessing a source with the same rule policy and finding no match resolves a current finding. If a location was intentionally retired, an administrator can remove it from expected coverage. A changed rule pack can leave findings from the older policy open for review.
 - Discovery includes local Claude Code managed settings files and drop-ins. Use explicit required sources for your own baseline. Registry, macOS MDM profile payloads, remote settings, and session overrides require separate verification. [Claude Code managed settings](https://code.claude.com/docs/en/managed-settings)
-- Findings start as **Effective setting unverified**. An administrator can verify a setting against the harness, account, and session context, then record whether it is active and add a ticket or evidence reference. Verification expires after seven days. It is also cleared when a scan is incomplete, the finding closes, its evidence or rule policy changes, or any observed configuration file for that harness changes. Use references in review notes and keep credentials or config contents out of them.
+- Findings start as **Effective setting unverified**. An authorized analyst, engineer or administrator can verify a setting against the harness, account, and session context, then record whether it is active and add a ticket or evidence reference. Verification expires after seven days. It is also cleared when a scan is incomplete, the finding closes, its evidence or rule policy changes, or any observed configuration file for that harness changes. Use references in review notes and keep credentials or config contents out of them.
 - Dashboard search, severity, and status filters apply to the server’s whole findings dataset, with 50 results per page. **Export JSON** streams all stored findings, including resolved findings and records from revoked collectors. Handle the export as internal security data.
-- The authenticated `GET /api/v1/alerts` feed reports open high-severity findings and stale collectors. For scheduled monitoring, run the command below on the Docker host and forward its JSON output to your approved monitor. Alert IDs are stable for downstream deduplication. The optional flag returns exit code 1 when there are active alerts.
+- The authenticated `GET /api/v1/alerts` feed reports actionable high findings, overdue cases, stale collectors, failed or degraded scans, sequence gaps and policy drift. For scheduled monitoring, run the command below on the Docker host and forward its JSON output to your approved monitor. Alert IDs are stable for downstream deduplication. The optional flag returns exit code 1 when there are active alerts.
 
   ```sh
   docker compose --env-file .env.production -f compose.production.yaml \
@@ -115,11 +117,11 @@ docker compose --env-file .env.production -f compose.production.yaml \
   exec -T app python -m fleet.server finding-events --after 0 --limit 100
 ```
 
-Events retain the projected evidence for openings, reopenings, severity changes, resolutions, and superseded findings. Persist `next_after` only after the destination accepts the page, then pass it as `--after` on the next poll. Use `position` for deduplication in the destination. If the saved cursor is older than `oldest_cursor - 1` or ahead of `latest_cursor`, reconcile against a fleet snapshot before restarting consumption. Event history begins at the migration. Use the current alerts command for stale collectors.
+Events retain the projected evidence for openings, reopenings, severity and evidence changes, resolutions, and superseded findings. Persist `next_after` only after the destination accepts the page, then pass it as `--after` on the next poll. Use `position` for deduplication in the destination. If the saved cursor is older than `oldest_cursor - 1` or ahead of `latest_cursor`, reconcile against a fleet snapshot before restarting consumption. Event history begins at the migration. Use the current alerts command for stale collectors.
 
 ## Maintenance
 
-Back up the database before upgrades or migrations. Upgrade the fleet server before deploying collectors 0.3. Keep each collector's state directory so its enrollment and source identifiers stay intact. The migration clears old runtime reviews and marks old scan freshness unverified until a complete 0.3 scan arrives. When a source is reassessed with the same rule policy, unmatched legacy findings show as superseded. Old collectors can report observations during the upgrade, but can no longer resolve findings or mark coverage complete. An endpoint that has sent a version 2 report requires a collector that supports version 2. Store backups encrypted outside the host. Use the service account shown here for the included PostgreSQL deployment.
+Back up the database before upgrades or migrations. Upgrade the fleet server before deploying collectors 0.4. Update D1 migrations before switching Worker code. Older servers reject the additional discovery summary. Keep each collector's state directory so its enrollment and source identifiers stay intact. For upgrades from before 0.3, migration 005 clears legacy runtime reviews and marks scan freshness unverified until a complete report using schema v2 arrives. Migration 006 adds collector policy, discovery and case data. When a source is reassessed with the same rule policy, unmatched legacy findings show as superseded. Collectors using schema v1 can report observations during the upgrade, but can no longer resolve findings or mark coverage complete. An endpoint that has sent a version 2 report requires a collector that supports version 2. Store backups encrypted outside the host. Use the service account shown here for the included PostgreSQL deployment.
 
 ```sh
 docker compose --env-file .env.production -f compose.production.yaml \

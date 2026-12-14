@@ -65,11 +65,11 @@ async function collect(request, path, store) {
   return response(await store.accept(credential, report, reportTime(report)));
 }
 
-async function adminAction(request, path, store, actor, staleAfter, env) {
+async function adminAction(request, path, store, actor, staleAfter, env, engineer) {
   if (request.headers.get("Origin") !== env.DASHBOARD_ORIGIN || request.headers.get("X-Audit-Action") !== "1") {
     throw new Problem(403, "Invalid request origin");
   }
-  const data = await body(request, 1024);
+  const data = await body(request, 4096);
   switch (path) {
     case "/api/v1/admin/enrollments":
       requireFields(data, "label");
@@ -79,6 +79,17 @@ async function adminAction(request, path, store, actor, staleAfter, env) {
       requireFields(data, "");
       return response(await store.export(actor, staleAfter), 200,
         { "content-disposition": 'attachment; filename="harness-audit-fleet.json"' });
+    case "/api/v1/admin/case": {
+      requireFields(data, "endpoint_id finding_key evidence_id state owner ticket reason due");
+      const clock = Math.floor(Date.now() / 1000);
+      if (!match(data.endpoint_id, UUID) || !match(data.finding_key, HEX) || !match(data.evidence_id, HEX) ||
+          !["investigating","assigned","pending_verification","accepted_risk"].includes(data.state) ||
+          !text(data.owner,100) || !text(data.ticket,100) || !text(data.reason,300) ||
+          !Number.isInteger(data.due) || data.due <= clock || data.due > clock + 31536000)
+        throw new Problem(400, "Invalid case or deadline");
+      if (data.state === "accepted_risk" && !engineer) throw new Problem(403, "Security engineer access required");
+      return response(await store.saveCase(actor, data));
+    }
     case "/api/v1/admin/review":
       requireFields(data, "endpoint_id finding_key evidence_id verdict note");
       if (!match(data.endpoint_id, UUID) || !match(data.finding_key, HEX) || !match(data.evidence_id, HEX) ||
@@ -105,17 +116,20 @@ export default {
   async fetch(request, env) {
     try {
       const url = new URL(request.url), path = url.pathname;
-      const store = new FleetStore(env.DB);
+      const store = new FleetStore(env.DB, JSON.parse(env.HARNESS_BASELINES || "{}"));
       if (!env.DASHBOARD_ORIGIN || !env.COLLECTOR_ORIGIN || env.DASHBOARD_ORIGIN === env.COLLECTOR_ORIGIN) {
         throw new Problem(503, "Separate dashboard and collector origins are required");
       }
       if (url.origin === env.COLLECTOR_ORIGIN) return await collect(request, path, store);
       if (url.origin !== env.DASHBOARD_ORIGIN || collectorRoutes.has(path)) throw new Problem(404, "Page not found");
       const { actor, admin } = await browserUser(request, env);
+      const member = list => (list || "").toLowerCase().split(",").some(x => x.trim() === actor);
+      const engineer = admin || member(env.HARNESS_ENGINEERS);
+      const analyst = engineer || member(env.HARNESS_ANALYSTS);
       const staleAfter = positive(env.STALE_SECONDS, 86400, 60, 31536000);
       if (request.method === "POST" && path.startsWith("/api/v1/admin/")) {
-        if (!admin) throw new Problem(403, "Administrator access required");
-        return await adminAction(request, path, store, actor, staleAfter, env);
+        if (!admin && !(analyst && ["/api/v1/admin/review","/api/v1/admin/case"].includes(path))) throw new Problem(403, "Administrator access required");
+        return await adminAction(request, path, store, actor, staleAfter, env, engineer);
       }
       if (request.method === "GET" || request.method === "HEAD") {
         if (assetRoutes.has(path)) {
@@ -125,7 +139,7 @@ export default {
           return new Response(asset.body, { status: asset.status, headers });
         }
         if (request.method === "GET") {
-          if (path === "/api/v1/overview") return response(await store.overview(staleAfter, filters(url), admin));
+          if (path === "/api/v1/overview") return response({...await store.overview(staleAfter, filters(url), admin), analyst, engineer});
           if (path === "/api/v1/alerts") return response(await store.alerts(staleAfter));
           if (path === "/api/v1/finding-events") {
             const options = params(url, ["after", "limit"]);

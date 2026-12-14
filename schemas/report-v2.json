@@ -12,6 +12,11 @@
     "collector_version": {"type": "string", "minLength": 1, "maxLength": 40},
     "policy": {"$ref": "#/$defs/key"},
     "status": {"enum": ["complete", "partial", "empty", "failed"]},
+    "discovery": {"type":"object","additionalProperties":false,
+      "required":["roots","discovered","excluded","inaccessible","truncated"],
+      "properties":{"roots":{"type":"integer","minimum":0,"maximum":100000},"discovered":{"type":"integer","minimum":0,"maximum":100000},
+        "excluded":{"type":"integer","minimum":0,"maximum":100000},"inaccessible":{"type":"integer","minimum":0,"maximum":100000},
+        "truncated":{"type":"integer","minimum":0,"maximum":1}}},
     "sources": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/source"}},
     "findings": {"type": "array", "maxItems": 3000, "items": {"$ref": "#/$defs/finding"}}
   },

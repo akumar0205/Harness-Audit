@@ -18,6 +18,7 @@
       <nav aria-label="Fleet views">
         <button type="button" id="findings-tab" aria-pressed="true" aria-controls="findings">Findings</button>
         <button type="button" id="endpoints-tab" aria-pressed="false" aria-controls="endpoints">Collectors</button>
+        <button type="button" id="operations-tab" aria-pressed="false" aria-controls="operations">SOC activity</button>
       </nav>
       <div>
         <section id="findings" aria-labelledby="findings-title">
@@ -34,6 +35,11 @@
             <button type="button" id="next-page">Next page</button>
           </div>
         </section>
+        <section id="operations" aria-labelledby="operations-title" hidden>
+          <h2 id="operations-title">SOC activity</h2>
+          <p class="quiet">Current alerts across active collectors. A valid review or exception can suppress an alert while the file observation remains open.</p>
+          <div id="activity" aria-live="polite"></div>
+        </section>
         <section id="endpoints" aria-labelledby="endpoints-title" hidden>
           <h2 id="endpoints-title">Collectors</h2>
           <p class="quiet">A collector is stale when its latest complete scan falls outside the configured interval.</p>
@@ -42,7 +48,7 @@
             <div class="filters"><input id="label" name="label" maxlength="100" required><button type="submit">Create enrollment</button></div>
             <div id="issued" hidden><p id="issued-instruction"></p><input id="token" aria-label="One-time collector token" readonly></div>
           </form>
-          <div class="table-wrap"><table><thead><tr><th scope="col">Collector</th><th scope="col">State</th><th scope="col">Last complete scan</th><th scope="col">Last upload</th><th scope="col">Sources scanned / expected</th><th scope="col">Actions</th></tr></thead><tbody id="endpoint-list"></tbody></table></div>
+          <div class="table-wrap"><table><thead><tr><th scope="col">Collector</th><th scope="col">State</th><th scope="col">Last complete scan</th><th scope="col">Last upload</th><th scope="col">Scanned / known sources</th><th scope="col">Actions</th></tr></thead><tbody id="endpoint-list"></tbody></table></div>
           <p id="endpoint-empty" hidden>No collectors enrolled.</p>
           <div id="inventory" class="inventory" aria-live="polite"></div>
         </section>

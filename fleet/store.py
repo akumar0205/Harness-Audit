@@ -7,13 +7,15 @@ import sqlite3
 import time
 import uuid
 
+from .operations import case_details, policy_state
 from .protocol import digest, packed, sample_time, VERSION
 
 MIGRATIONS = Path(__file__).with_name("migrations")
 FINDING_COLUMNS = """SELECT f.key,f.endpoint_id,f.evidence,f.first_seen,f.last_seen,f.resolved_at,f.superseded_at,e.label,
-    r.evidence_hash,r.verdict,r.note,r.actor,r.reviewed_at"""
+    r.evidence_hash,r.verdict,r.note,r.actor,r.reviewed_at,c.details,c.evidence_id AS case_hash"""
 FINDING_RELATION = """ FROM findings f JOIN endpoints e ON e.id=f.endpoint_id
-    LEFT JOIN effective_reviews r ON r.endpoint_id=f.endpoint_id AND r.finding_key=f.key"""
+    LEFT JOIN effective_reviews r ON r.endpoint_id=f.endpoint_id AND r.finding_key=f.key
+    LEFT JOIN case_state c ON c.endpoint_id=f.endpoint_id AND c.finding_key=f.key"""
 OPEN_FINDING = "resolved_at IS NULL AND superseded_at IS NULL"
 REVIEW_MAX_AGE = 7 * 86400
 
@@ -40,6 +42,7 @@ class Session:
 class Store:
     def __init__(self, database):
         self.database = database
+        self.registry = {}
         self.postgres = database.startswith(("postgres://", "postgresql://"))
 
     @contextmanager
@@ -105,6 +108,23 @@ class Store:
             self._audit(db, endpoint, "endpoint_enrolled", endpoint, clock)
         return {"endpoint_id": endpoint, "credential": credential}
 
+    def provision(self, fingerprint, label):
+        """Bind one collector to an independently authenticated client certificate."""
+        key = digest("cert:" + fingerprint)
+        clock = int(time.time())
+        with self.session(write=True) as db:
+            endpoint = str(uuid.uuid4())
+            added = db.execute("""INSERT INTO endpoints(id,label,token_hash,enrolled_at,managed)
+                                VALUES (?,?,?,?,1) ON CONFLICT(token_hash) DO NOTHING""",
+                               (endpoint, label, key, clock)).rowcount
+            if added:
+                self._audit(db, "device-gateway", "device_provisioned", endpoint, clock)
+            row = db.execute("SELECT id,last_sequence FROM endpoints WHERE token_hash=? AND revoked_at IS NULL",
+                             (key,)).fetchone()
+            if not row:
+                raise Unauthorized("Device enrollment revoked")
+            return {"endpoint_id": row["id"], "sequence": row["last_sequence"]}
+
     def revoke(self, actor, endpoint):
         clock = int(time.time())
         with self.session(write=True) as db:
@@ -119,7 +139,7 @@ class Store:
         token = secrets.token_urlsafe(32)
         with self.session(write=True) as db:
             lock = " FOR UPDATE" if self.postgres else ""
-            row = db.execute("SELECT id FROM endpoints WHERE id=? AND revoked_at IS NULL" + lock,
+            row = db.execute("SELECT id FROM endpoints WHERE id=? AND revoked_at IS NULL AND managed=0" + lock,
                              (endpoint,)).fetchone()
             if row is None:
                 raise ValueError("Active collector not found")
@@ -169,7 +189,7 @@ class Store:
                 sources[key] = dict(json.loads(row["descriptor"]), status="Not observed")
         scanned = sum(source["status"] == "Scanned" for source in sources.values())
         status = report["status"]
-        if status != "failed":
+        if status not in ("failed", "partial"):
             status = "empty" if not report["sources"] else "partial" if scanned < len(expected) else "complete"
         return list(sources.values()), scanned, len(expected), status
 
@@ -204,11 +224,18 @@ class Store:
             inventory, coverage, expected, status = self._coverage(db, endpoint_id, report)
             if report["schema_version"] < VERSION and status == "complete":
                 status = "unverified"
+            state = policy_state(self.registry, endpoint_id, report["policy"], report["collector_version"])
+            if state not in ("matched", "unmanaged") and status == "complete":
+                status = "unverified"
             db.execute("""INSERT INTO scans
                        (endpoint_id,scan_id,sequence,digest,received_at,status,sampled_at)
                        VALUES (?,?,?,?,?,?,?)""",
                        (endpoint_id, report["scan_id"], report["sequence"], body_hash, clock, status, sampled))
-            self._apply_findings(db, endpoint_id, report, inventory, status, sampled, clock)
+            self._apply_findings(db, endpoint_id, report, inventory, status, sampled, clock,
+                                 state in ("matched", "unmanaged"))
+            db.execute("UPDATE endpoints SET discovery=?,observed_policy=?,sequence_gap=? WHERE id=?",
+                       (packed(report.get("discovery")), report["policy"],
+                        max(0, report["sequence"] - (endpoint["last_sequence"] or 0) - 1), endpoint_id))
             successful = sampled if status == "complete" else None
             db.execute("UPDATE endpoints SET last_sequence=?,last_received=?,last_sampled=?,"
                        "last_success=COALESCE(?,last_success),scan_status=?,coverage=?,expected_count=?,"
@@ -218,7 +245,7 @@ class Store:
         return "accepted"
 
     @staticmethod
-    def _apply_findings(db, endpoint, report, inventory, status, sampled, received):
+    def _apply_findings(db, endpoint, report, inventory, status, sampled, received, trusted=True):
         modern = report["schema_version"] == VERSION
         sources = {source["key"]: source for source in report["sources"]}
         observed = {finding["key"] for finding in report["findings"]}
@@ -243,7 +270,7 @@ class Store:
         for key, row in prior.items():
             if key in observed or row["resolved_at"] is not None or row["superseded_at"] is not None:
                 continue
-            reassessed = (modern and row["policy"] == report["policy"]
+            reassessed = (trusted and modern and row["policy"] == report["policy"]
                           and sources.get(row["source"], {}).get("status") == "Scanned")
             if reassessed:
                 # Legacy ordinal keys cannot safely be matched to a specific configuration entry.
@@ -257,6 +284,7 @@ class Store:
                 if evidence.pop("review_context", None):
                     db.execute("UPDATE findings SET evidence=? WHERE endpoint_id=? AND key=?",
                                (packed(evidence), endpoint, key))
+            db.execute("DELETE FROM case_state WHERE endpoint_id=? AND finding_key=?", (endpoint, key))
             db.execute("DELETE FROM effective_reviews WHERE endpoint_id=? AND finding_key=?", (endpoint, key))
 
         for finding in report["findings"]:
@@ -278,6 +306,8 @@ class Store:
                 events.append((key, "reopened", rendered))
             elif row["severity"] != finding["severity"]:
                 events.append((key, "severity_changed", rendered))
+            elif row["evidence"] != rendered:
+                events.append((key, "evidence_changed", rendered))
             db.execute("""INSERT INTO findings
                        (endpoint_id,key,source,policy,severity,evidence,first_seen,last_seen,key_version)
                        VALUES (?,?,?,?,?,?,?,?,?)
@@ -286,6 +316,8 @@ class Store:
                        last_seen=excluded.last_seen,resolved_at=NULL,superseded_at=NULL""",
                        (endpoint, key, finding["source"], report["policy"],
                         finding["severity"], rendered, sampled, sampled, report["schema_version"]))
+            db.execute("DELETE FROM case_state WHERE endpoint_id=? AND finding_key=? AND evidence_id<>?",
+                       (endpoint, key, digest(rendered)))
             db.execute("DELETE FROM effective_reviews WHERE endpoint_id=? AND finding_key=? AND evidence_hash<>?",
                        (endpoint, key, digest(rendered)))
 
@@ -297,13 +329,22 @@ class Store:
                 db.execute("INSERT INTO finding_events VALUES (?,?,?,?,?,?,?,?)",
                            (position, endpoint, key, report["scan_id"], sampled, received, transition, evidence))
 
-    @staticmethod
-    def _endpoints(db, stale_after):
+    def _endpoints(self, db, stale_after):
         clock = int(time.time())
+        modern = db.execute("SELECT 1 FROM migrations WHERE version='006'").fetchone()
+        extra = ("discovery,observed_policy,sequence_gap,managed" if modern else
+                 "NULL AS discovery,NULL AS observed_policy,0 AS sequence_gap")
         endpoints = [dict(row) for row in db.execute(
             "SELECT id,label,enrolled_at,revoked_at,last_received,last_sampled,last_success,"
-            "scan_status,coverage,expected_count,collector_version FROM endpoints ORDER BY label,id").fetchall()]
+            "scan_status,coverage,expected_count,collector_version," + extra + " FROM endpoints ORDER BY label,id").fetchall()]
         for endpoint in endpoints:
+            endpoint["discovery"] = json.loads(endpoint["discovery"] or "null")
+            assignment = self.registry.get(endpoint["id"], self.registry.get("default", {}))
+            endpoint["assignment"] = assignment
+            state = policy_state(self.registry, endpoint["id"], endpoint["observed_policy"], endpoint["collector_version"])
+            endpoint["policy_state"] = state
+            if state not in ("matched", "unmanaged") and endpoint["scan_status"] == "complete":
+                endpoint["scan_status"] = "unverified"
             reference = endpoint["last_success"]
             if reference is None:
                 sample = endpoint["last_sampled"]
@@ -323,6 +364,9 @@ class Store:
                 and row["evidence_hash"] == digest(row["evidence"])):
             evidence["effective_status"] = row["verdict"]
             evidence["review"] = {"by": row["actor"], "at": row["reviewed_at"], "note": row["note"]}
+        if row["details"] and row["case_hash"] == digest(row["evidence"]):
+            evidence["case"] = json.loads(row["details"])
+            evidence["case"]["overdue"] = evidence["case"]["due"] <= int(time.time())
         return dict(evidence, evidence_id=digest(row["evidence"]), endpoint_id=row["endpoint_id"], endpoint=row["label"],
                     first_seen=row["first_seen"], last_seen=row["last_seen"], resolved_at=row["resolved_at"],
                     superseded_at=row["superseded_at"], can_review=can_review)
@@ -362,16 +406,67 @@ class Store:
     def alerts(self, stale_after):
         with self.session() as db:
             endpoints = self._endpoints(db, stale_after)
-            high = db.execute("""SELECT f.key,f.endpoint_id,e.label,f.first_seen,f.last_seen FROM findings f
-                JOIN endpoints e ON e.id=f.endpoint_id WHERE e.revoked_at IS NULL
-                AND f.resolved_at IS NULL AND f.superseded_at IS NULL AND f.severity='high' ORDER BY f.endpoint_id,f.key""")
-            findings = [{"type": "high_finding", "id": f"high:{row['endpoint_id']}:{row['key']}",
-                         "endpoint_id": row["endpoint_id"], "label": row["label"],
-                         "first_seen": row["first_seen"], "last_seen": row["last_seen"]} for row in high]
-        return findings + [{"type": "stale_collector", "id": f"stale:{row['id']}",
-                            "endpoint_id": row["id"], "label": row["label"],
-                            "last_complete_scan": row["last_success"]}
-                           for row in endpoints if row["stale"]]
+            missing = {row["id"] for row in db.execute(
+                "SELECT id,inventory FROM endpoints WHERE revoked_at IS NULL AND scan_status IN ('partial','empty')")
+                if any(s["status"] == "Not observed" for s in json.loads(row["inventory"] or "[]"))}
+            rows = db.execute(FINDING_COLUMNS + FINDING_RELATION + """
+                WHERE e.revoked_at IS NULL AND f.resolved_at IS NULL AND f.superseded_at IS NULL
+                AND (f.severity='high' OR c.details IS NOT NULL) ORDER BY f.endpoint_id,f.key""").fetchall()
+        alerts = []
+        by_id = {e["id"]: e for e in endpoints}
+        for row in rows:
+            finding = self._finding(row)
+            case = finding.get("case", {})
+            endpoint = by_id[row["endpoint_id"]]
+            healthy = endpoint["scan_status"] == "complete" and not endpoint["stale"]
+            inactive = healthy and finding["effective_status"] == "confirmed_inactive"
+            accepted = healthy and case.get("state") == "accepted_risk" and not case["overdue"]
+            kind = "overdue" if case.get("overdue") else "high"
+            if kind == "high" and (finding["severity"] != "high" or inactive or accepted):
+                continue
+            alerts.append(dict(type=kind + "_finding", id=f"{kind}:{row['endpoint_id']}:{row['key']}",
+                               endpoint_id=row["endpoint_id"], label=row["label"], rule=finding["rule"],
+                               severity=finding["severity"], effective_status=finding["effective_status"],
+                               owner=case.get("owner", endpoint["assignment"].get("owner")), ticket=case.get("ticket"),
+                               first_seen=row["first_seen"], last_seen=row["last_seen"]))
+        for e in endpoints:
+            if e["revoked_at"]:
+                continue
+            kinds = []
+            if e["stale"]:
+                kinds.append("stale_collector")
+            if e["scan_status"] in ("failed", "empty", "partial", "unverified"):
+                kinds.append("scan_failed" if e["scan_status"] == "failed" else "coverage_degraded")
+            if e["policy_state"] not in ("matched", "unmanaged"):
+                kinds.append("policy_drift")
+            if e["id"] in missing:
+                kinds.append("source_missing")
+            if e["sequence_gap"]:
+                kinds.append("sequence_gap")
+            for kind in kinds:
+                prefix = "stale" if kind == "stale_collector" else kind
+                alerts.append(dict(type=kind, id=prefix + ":" + e["id"], endpoint_id=e["id"], label=e["label"],
+                                   last_complete_scan=e["last_success"], status=e["scan_status"],
+                                   policy_state=e["policy_state"], sequence_gap=e["sequence_gap"]))
+        return alerts
+
+    def save_case(self, actor, data):
+        endpoint, key = data["endpoint_id"], data["finding_key"]
+        details = case_details(data, actor)
+        with self.session(write=True) as db:
+            lock = " FOR UPDATE" if self.postgres else ""
+            active = db.execute("SELECT id FROM endpoints WHERE id=? AND revoked_at IS NULL" + lock,
+                                (endpoint,)).fetchone()
+            row = db.execute(f"SELECT evidence FROM findings WHERE endpoint_id=? AND key=? AND {OPEN_FINDING}",
+                             (endpoint, key)).fetchone()
+            if (not active or not row or digest(row["evidence"]) != data["evidence_id"]
+                    or (data["state"] == "accepted_risk" and not json.loads(row["evidence"]).get("review_context"))):
+                raise Conflict("Refresh the finding and verify coverage before accepting risk.")
+            db.execute("""INSERT INTO case_state VALUES (?,?,?,?) ON CONFLICT(endpoint_id,finding_key)
+                          DO UPDATE SET evidence_id=excluded.evidence_id,details=excluded.details""",
+                       (endpoint, key, data["evidence_id"], packed(details)))
+            self._audit(db, actor, "case_" + data["state"], endpoint + ":" + key, details["updated"])
+        return details
 
     def finding_events(self, after, limit):
         with self.session() as db:

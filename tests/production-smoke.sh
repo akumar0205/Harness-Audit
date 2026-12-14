@@ -6,13 +6,14 @@ tag="harness-acceptance-$$"
 tmp="$(mktemp -d /tmp/harness-acceptance.XXXXXX)"
 cleanup() {
   if [[ "$?" != 0 ]]; then
-    for name in idp oauth app caddy db; do
+    for name in idp oauth app caddy db devices; do
       docker logs --tail 20 "$tag-$name" || true
     done
   fi
-  docker rm -f -v "$tag-idp" "$tag-oauth" "$tag-app" "$tag-caddy" "$tag-db" >/dev/null 2>&1 || true
+  docker rm -f -v "$tag-devices" "$tag-idp" "$tag-oauth" "$tag-app" "$tag-caddy" "$tag-db" >/dev/null 2>&1 || true
   docker network rm "$tag" "$tag-db-net" >/dev/null 2>&1 || true
-  rm -f "$tmp/Caddyfile" "$tmp/fleet.dump" "$tmp/root.crt" "$tmp/harness-audit.pyz"
+  rm -f "$tmp/harness-audit.cdx.json" "$tmp/Caddyfile" "$tmp/fleet.dump" "$tmp/root.crt" "$tmp/harness-audit.pyz"
+  rm -f "$tmp"/device-* "$tmp"/DeviceCaddyfile
   rmdir "$tmp"
 }
 trap cleanup EXIT
@@ -43,8 +44,19 @@ docker run -d --name "$tag-oauth" --network "$tag" --network-alias oauth2 \
   -e OAUTH2_PROXY_PASS_USER_HEADERS=true -e OAUTH2_PROXY_PASS_BASIC_AUTH=false \
   -e OAUTH2_PROXY_SKIP_PROVIDER_BUTTON=true -e OAUTH2_PROXY_UPSTREAMS=http://app:8090/ \
   quay.io/oauth2-proxy/oauth2-proxy:v7.15.1 >/dev/null
+# Disposable client CA and certificate for device provisioning.
+openssl req -new -newkey rsa:2048 -nodes -x509 -days 1 -subj "/CN=FixtureCA" \
+  -keyout "$tmp/device-ca.key" -out "$tmp/device-ca.pem" 2>/dev/null
+openssl req -new -newkey rsa:2048 -nodes -subj "/CN=FixtureDevice" \
+  -keyout "$tmp/device-key" -out "$tmp/device-csr" 2>/dev/null
+openssl x509 -req -in "$tmp/device-csr" -CA "$tmp/device-ca.pem" -CAkey "$tmp/device-ca.key" \
+  -set_serial 123 -days 1 -out "$tmp/device-crt" 2>/dev/null
+cat "$tmp/device-crt" "$tmp/device-key" > "$tmp/device-client"
+fingerprint="$(openssl x509 -in "$tmp/device-crt" -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
+device_secret="separate-fixture-secret-for-device-tests"
 docker create --name "$tag-app" --network "$tag" --network-alias app \
   --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -e HARNESS_DEVICES="{\"$fingerprint\":\"synthetic-device\"}" -e HARNESS_DEVICE_SECRET="$device_secret" \
   -e HARNESS_DATABASE="$db_uri" -e HARNESS_ORIGIN=https://audit.test \
   -e HARNESS_GATEWAY_TOKEN="$gateway" -e HARNESS_ADMINS=admin@example.test \
   -e HARNESS_VIEWER_GROUP=harness-soc harness-audit-acceptance >/dev/null
@@ -67,6 +79,18 @@ docker run --rm --network "$tag" -v "$PWD/tests:/verification:ro" -v "$tmp/root.
   harness-audit-acceptance python /verification/production_acceptance.py /ca.crt /collector.pyz
 docker run --rm --network "$tag-db-net" -e PYTHONPATH=/app -e HARNESS_TEST_ROOT=/app -e HARNESS_TEST_POSTGRES="$db_uri" \
   -v "$PWD/tests:/verification:ro" harness-audit-acceptance python -m unittest discover -s /verification -v
+{ printf '{\n  local_certs\n}\n'; cat deploy/DeviceCaddyfile; } > "$tmp/DeviceCaddyfile"
+docker run -d --name "$tag-devices" --network "$tag" --network-alias devices.test \
+  -e HARNESS_DEVICE_HOST=devices.test -e HARNESS_DEVICE_SECRET="$device_secret" \
+  -v "$tmp/DeviceCaddyfile:/etc/caddy/Caddyfile:ro" -v "$tmp/device-ca.pem:/etc/caddy/device-ca.pem:ro" caddy:2-alpine >/dev/null
+for _ in $(seq 1 30); do
+  if docker cp "$tag-devices:/data/caddy/pki/authorities/local/root.crt" "$tmp/device-root" 2>/dev/null; then break; fi
+  sleep 1
+done
+docker run --rm --network "$tag" --user 0 -e SSL_CERT_FILE=/ca.crt -v "$tmp/device-root:/ca.crt:ro" \
+  -v "$tmp/device-client:/client.pem:ro" -v "$tmp/harness-audit.pyz:/collector.pyz:ro" \
+  harness-audit-acceptance python /collector.pyz --state /tmp/enrollment run --device-server https://devices.test \
+  --certificate /client.pem --workspace-only --workspace /app/examples/workspace
 docker exec "$tag-db" pg_dump -U harness -Fc harness > "$tmp/fleet.dump"
 docker exec "$tag-db" createdb -U harness harness_restore
 docker exec -i "$tag-db" pg_restore -U harness -d harness_restore < "$tmp/fleet.dump"

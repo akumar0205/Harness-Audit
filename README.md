@@ -2,6 +2,18 @@
 
 A self-hosted configuration audit for Codex, Claude Code, OpenCode, and Pi. The collector reads local configuration files and produces an HTML dashboard with search, severity filters, remediation, a configuration inventory, and JSON export. It requires Python 3.11 or later and uses the standard library.
 
+## Collector 0.4
+
+[Deployment and SOC operations](docs/operations.md) covers bounded workspace discovery, assigned policies, managed enrollment, native package builds, case ownership, alert routing, and rollout tests. Upgrade fleet services and migrations before deploying this collector.
+
+To try nested discovery against the included fixtures, run the following from the repository root.
+
+```sh
+python3 audit.py scan --workspace-only --workspace examples --discover-depth 2
+```
+
+Discovery is opt-in. Review exclusions and compare known sources with device inventory before treating a scan as complete. In the fleet demo, open **SOC activity** to see alerts by group and recent changes. See the [security review](https://harness-audit.dev/security) for the data boundary and a synthetic report.
+
 ## Run the fleet demo
 
 Clone the repository and start the demo with Python 3.11 or later.

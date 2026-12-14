@@ -1,0 +1,19 @@
+services:
+  app:
+    environment:
+      HARNESS_DEVICES: ${HARNESS_DEVICES:?Set the certificate inventory}
+      HARNESS_DEVICE_SECRET: ${HARNESS_DEVICE_SECRET:?Set a separate device gateway secret}
+  devices:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      HARNESS_DEVICE_HOST: ${HARNESS_DEVICE_HOST:?Set a dedicated device hostname}
+      HARNESS_DEVICE_SECRET: ${HARNESS_DEVICE_SECRET:?Set a separate device gateway secret}
+    ports: ["8443:443"]
+    volumes:
+      - ./deploy/DeviceCaddyfile:/etc/caddy/Caddyfile:ro
+      - ${HARNESS_DEVICE_CA:?Supply the client CA PEM}:/etc/caddy/device-ca.pem:ro
+      - devices:/data
+    networks: [gateway]
+volumes:
+  devices:

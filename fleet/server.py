@@ -14,6 +14,7 @@ from wsgiref.simple_server import make_server
 
 from audit import reject_constant, unique_keys
 from .protocol import MAX_BODY, TOKEN, SEVERITY, fields, hex_key, integer, packed, string, validate
+from .operations import valid_case, validate_registry
 from .store import Conflict, Store, Unauthorized
 
 BASE = Path(__file__).resolve().parent
@@ -95,6 +96,10 @@ class App:
         self.secret = secret
         self.origin = public_origin
         self.admins = set(admins)
+        self.analysts = set()
+        self.engineers = set()
+        self.device_secret = ""
+        self.devices = {}
         self.viewer_group = viewer_group
         self.stale_after = stale_after
 
@@ -118,6 +123,19 @@ class App:
             with self.store.session() as db:
                 db.execute("SELECT version FROM migrations LIMIT 1").fetchone()
             return {"status": "ready"}
+        if method == "POST" and path in ("/device/enroll", "/device/reports"):
+            presented = environ.get("HTTP_X_DEVICE_GATEWAY", "")
+            fingerprint = environ.get("HTTP_X_DEVICE_FINGERPRINT", "").lower()
+            if (not self.device_secret or not hmac.compare_digest(self.device_secret.encode(), presented.encode())
+                    or not hex_key(fingerprint) or fingerprint not in self.devices):
+                raise Unauthorized("Device not approved")
+            if path == "/device/enroll":
+                if read_body(environ, 64) != {}:
+                    raise ValueError("Expected empty enrollment")
+                return self.store.provision(fingerprint, self.devices[fingerprint])
+            report = read_body(environ)
+            validate(report)
+            return {"status": self.store.accept("cert:" + fingerprint, report)}
         if method == "POST" and path == "/api/v1/enroll":
             token = bearer(environ)
             if read_body(environ, 64) != {}:
@@ -135,6 +153,8 @@ class App:
             validate(report)
             return {"status": self.store.accept(token, report)}
         actor, admin = self.browser_user(environ)
+        engineer = admin or actor in self.engineers
+        analyst = engineer or actor in self.analysts
         assets = {"/": ("index.html", "text/html"), "/fleet.css": ("fleet.css", "text/css"),
                   "/fleet.js": ("fleet.js", "text/javascript")}
         if method == "GET" and path in assets:
@@ -142,7 +162,7 @@ class App:
             return content, (BASE / "static" / name).read_bytes()
         if method == "GET" and path == "/api/v1/overview":
             options = filters(environ.get("QUERY_STRING", ""))
-            return dict(self.store.overview(self.stale_after, **options), admin=admin, demo=self.demo)
+            return dict(self.store.overview(self.stale_after, **options), admin=admin, analyst=analyst, engineer=engineer, demo=self.demo)
         if method == "GET" and path == "/api/v1/finding-events":
             return self.store.finding_events(**event_page(environ.get("QUERY_STRING", "")))
         if method == "GET" and path == "/api/v1/alerts":
@@ -154,14 +174,20 @@ class App:
                 raise Problem("404 Not Found", "Collector not found")
             return inventory
         if method == "POST" and path in ("/api/v1/admin/enrollments", "/api/v1/admin/revoke",
-                                         "/api/v1/admin/rotation", "/api/v1/admin/review", "/api/v1/admin/retire-source",
+                                         "/api/v1/admin/rotation", "/api/v1/admin/review", "/api/v1/admin/case", "/api/v1/admin/retire-source",
                                          "/api/v1/admin/export"):
-            if not admin:
+            if not admin and not (analyst and path.endswith(("/review", "/case"))):
                 raise Problem("403 Forbidden", "Administrator access required")
             if (environ.get("HTTP_X_AUDIT_ACTION") != "1"
                     or (not self.demo and environ.get("HTTP_ORIGIN") != self.origin)):
                 raise Problem("403 Forbidden", "Invalid request origin")
-            data = read_body(environ, 1024)
+            data = read_body(environ, 4096)
+            if path.endswith("/case"):
+                if not valid_case(data):
+                    raise ValueError("Supply a case owner, ticket, reason and deadline within one year")
+                if data["state"] == "accepted_risk" and not engineer:
+                    raise Problem("403 Forbidden", "Security engineer access required")
+                return self.store.save_case(actor, data)
             if path.endswith("/export"):
                 if data != {}:
                     raise ValueError("Expected an empty JSON object")
@@ -255,6 +281,14 @@ def production():
               admins=[item.strip().lower() for item in os.environ["HARNESS_ADMINS"].split(",") if item.strip()],
               viewer_group=os.environ["HARNESS_VIEWER_GROUP"],
               stale_after=int(os.environ.get("HARNESS_STALE_SECONDS", "86400")))
+    app.device_secret = os.getenv("HARNESS_DEVICE_SECRET", "")
+    app.devices = json.loads(os.getenv("HARNESS_DEVICES") or "{}")
+    if (not isinstance(app.devices, dict) or (app.devices and len(app.device_secret) < 32)
+            or any(not hex_key(k) or not string(v, 100) for k, v in app.devices.items())):
+        raise ValueError("Invalid managed device configuration")
+    store.registry = validate_registry(json.loads(os.getenv("HARNESS_BASELINES") or "{}"))
+    app.analysts = set(os.getenv("HARNESS_ANALYSTS", "").lower().replace(" ", "").split(",")) - {""}
+    app.engineers = set(os.getenv("HARNESS_ENGINEERS", "").lower().replace(" ", "").split(",")) - {""}
     store.migrate()
     return app
 

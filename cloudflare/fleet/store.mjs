@@ -34,8 +34,28 @@ function groupsOfEvidence(findings) {
 }
 
 export class FleetStore {
-  constructor(db) {
+  constructor(db, registry = {}) {
+    this.registry = registry;
+    if (!registry || typeof registry !== "object" || Array.isArray(registry)) throw new Error("Invalid baselines");
+    for (const [id, item] of Object.entries(registry)) {
+      if (!/^(default|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(id) ||
+          !/^[a-f0-9]{64}$/.test(item.policy) || !this.version(item.minimum ?? "0.0.0") ||
+          ![item.group ?? "default", item.owner ?? "unassigned"].every(x => typeof x === "string" && x.length && x.length <= 100))
+        throw new Error("Invalid policy assignment");
+    }
     this.db = db;
+  }
+
+  version(value) {
+    return /^([0-9]{1,6}[.]){2}[0-9]{1,6}$/.test(value) ?
+      value.split(".").map(x => x.padStart(6, "0")).join("") : "";
+  }
+
+  policyState(id, policy, version) {
+    const assignment = this.registry[id] || this.registry.default;
+    if (!assignment) return Object.keys(this.registry).length ? "unassigned" : "unmanaged";
+    if (assignment.policy !== policy) return "drift";
+    return this.version(version) < this.version(assignment.minimum ?? "0.0.0") ? "upgrade_required" : "matched";
   }
 
   sql(query, ...values) {
@@ -144,9 +164,11 @@ export class FleetStore {
     const scanned = report.sources.filter(source => source.status === "Scanned");
     const modern = report.schema_version === 2;
     let status = report.status;
-    if (status !== "failed") {
+    if (status !== "failed" && status !== "partial") {
       status = sources.size === 0 ? "empty" : scanned.length < inventory.size ? "partial" : modern ? "complete" : "unverified";
     }
+    const trusted = ["matched", "unmanaged"].includes(this.policyState(endpoint.id, report.policy, report.collector_version));
+    if (!trusted && status === "complete") status = "unverified";
     const contexts = new Map(), files = new Map();
     if (status === "complete") {
       for (const source of scanned) {
@@ -171,14 +193,15 @@ export class FleetStore {
     const command = [
       this.sql(`UPDATE endpoints SET mutation=?,last_sequence=?,last_received=?,last_sampled=?,
         last_success=COALESCE(?,last_success),scan_status=?,coverage=?,expected_count=?,collector_version=?,
-        inventory=?,report_version=? WHERE id=? AND token_hash=? AND revoked_at IS NULL AND mutation IS ?`,
+        inventory=?,report_version=?,observed_policy=?,discovery=?,sequence_gap=? WHERE id=? AND token_hash=? AND revoked_at IS NULL AND mutation IS ?`,
         guard, report.sequence, clock, sampled, status === "complete" ? sampled : null, status,
-        scanned.length, inventory.size, report.collector_version, snapshot, report.schema_version,
+        scanned.length, inventory.size, report.collector_version, snapshot, report.schema_version, report.policy, JSON.stringify(report.discovery ?? null),
+        Math.max(0, report.sequence - endpoint.last_sequence - 1),
         endpointId, endpoint.token_hash, endpoint.mutation),
       this.sql(`INSERT INTO scans SELECT ?,?,?,? WHERE EXISTS (${MUTATION})`,
         endpointId, report.scan_id, bodyHash, clock, ...guardParams)
     ];
-    if (modern && scanned.length) {
+    if (modern && trusted && scanned.length) {
       const reassessed = `endpoint_id=? AND ${OPEN} AND policy=?
         AND source IN (SELECT value FROM json_each(?)) AND key NOT IN (SELECT value FROM json_each(?))
         AND EXISTS (${MUTATION})`;
@@ -196,10 +219,11 @@ export class FleetStore {
         this.sql(`INSERT INTO finding_events(endpoint_id,finding_key,scan_id,sampled_at,recorded_at,transition,evidence)
           SELECT ?,json_extract(j.value,'$.key'),?,?,?,
             CASE WHEN f.key IS NULL THEN 'opened' WHEN f.resolved_at IS NOT NULL OR f.superseded_at IS NOT NULL
-                 THEN 'reopened' ELSE 'severity_changed' END,json_extract(j.value,'$.evidence')
+                 THEN 'reopened' WHEN f.severity<>json_extract(j.value,'$.severity')
+                 THEN 'severity_changed' ELSE 'evidence_changed' END,json_extract(j.value,'$.evidence')
           FROM json_each(?) j LEFT JOIN findings f ON f.endpoint_id=? AND f.key=json_extract(j.value,'$.key')
           WHERE (f.key IS NULL OR f.resolved_at IS NOT NULL OR f.superseded_at IS NOT NULL OR
-                 f.severity<>json_extract(j.value,'$.severity')) AND EXISTS (${MUTATION})`,
+                 f.evidence<>json_extract(j.value,'$.evidence')) AND EXISTS (${MUTATION})`,
           endpointId, report.scan_id, sampled, clock, group, endpointId, ...guardParams),
         this.sql(`INSERT INTO findings(endpoint_id,key,source,policy,severity,evidence,first_seen,last_seen,key_version)
           SELECT ?,json_extract(value,'$.key'),json_extract(value,'$.source'),?,
@@ -215,12 +239,35 @@ export class FleetStore {
         WHERE endpoint_id=? AND ${OPEN} AND key NOT IN (SELECT value FROM json_each(?))
           AND json_type(evidence,'$.review_context') IS NOT NULL AND EXISTS (${MUTATION})`,
         endpointId, observed, ...guardParams),
+      this.sql(`DELETE FROM case_state AS c WHERE c.endpoint_id=? AND EXISTS (${MUTATION})
+        AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.endpoint_id=c.endpoint_id AND f.key=c.finding_key
+          AND ${OPEN} AND f.evidence=c.evidence_id)`, endpointId, ...guardParams),
       this.sql(`DELETE FROM effective_reviews AS r WHERE r.endpoint_id=? AND EXISTS (${MUTATION})
         AND NOT EXISTS (SELECT 1 FROM findings f WHERE f.endpoint_id=r.endpoint_id AND f.key=r.finding_key
           AND ${OPEN} AND f.evidence=r.evidence)`, endpointId, ...guardParams)
     );
     const [updated] = await this.db.batch(command);
     return Boolean(updated.meta.changes);
+  }
+
+  async saveCase(actor, data) {
+    const {endpoint_id: id, finding_key: key, evidence_id, state, owner, ticket, reason, due} = data;
+    const row = await this.sql(`SELECT evidence FROM findings WHERE endpoint_id=? AND key=? AND ${OPEN}`, id, key).first();
+    if (!row || await hash(row.evidence) !== evidence_id ||
+        (state === "accepted_risk" && !JSON.parse(row.evidence).review_context))
+      throw new Problem(409, "Refresh the finding and verify coverage before accepting risk");
+    const updated = now(), details = {state, owner, ticket, reason, due, actor, updated};
+    const condition = `EXISTS (SELECT 1 FROM findings WHERE endpoint_id=? AND key=?
+      AND ${OPEN} AND evidence=?) AND EXISTS (${ACTIVE})`;
+    const params = [id, key, row.evidence, id];
+    const [result] = await this.db.batch([
+      this.sql(`INSERT INTO case_state SELECT ?,?,?,? WHERE ${condition}
+        ON CONFLICT(endpoint_id,finding_key) DO UPDATE SET evidence_id=excluded.evidence_id,details=excluded.details`,
+        id, key, row.evidence, JSON.stringify(details), ...params),
+      this.audit(actor, "case_" + state, id + ":" + key, updated, condition, ...params)
+    ]);
+    if (!result.meta.changes) throw new Problem(409, "Refresh the finding");
+    return details;
   }
 
   async review(actor, data) {
@@ -272,15 +319,21 @@ export class FleetStore {
 
   endpointQuery() {
     return this.sql(`SELECT id,label,enrolled_at,revoked_at,last_received,last_sampled,last_success,
-      scan_status,coverage,expected_count,collector_version FROM endpoints ORDER BY label,id`);
+      scan_status,coverage,expected_count,collector_version,discovery,observed_policy,sequence_gap FROM endpoints ORDER BY label,id`);
   }
 
   decorateEndpoints(endpoints, staleAfter) {
     const clock = now();
-    return endpoints.map(endpoint => ({
+    return endpoints.map(endpoint => {
+      endpoint.discovery = JSON.parse(endpoint.discovery || "null");
+      endpoint.assignment = this.registry[endpoint.id] || this.registry.default || {};
+      endpoint.policy_state = this.policyState(endpoint.id, endpoint.observed_policy, endpoint.collector_version);
+      if (!["matched","unmanaged"].includes(endpoint.policy_state) && endpoint.scan_status === "complete")
+        endpoint.scan_status = "unverified";
+      return ({
       ...endpoint, stale: endpoint.revoked_at === null && clock -
         (endpoint.last_success ?? Math.min(endpoint.enrolled_at, endpoint.last_sampled ?? endpoint.enrolled_at)) > staleAfter
-    }));
+    }); });
   }
 
   async describeFinding(row, includeId = true) {
@@ -293,14 +346,19 @@ export class FleetStore {
       evidence.effective_status = row.verdict;
       evidence.review = { by: row.actor, at: row.reviewed_at, note: row.note };
     }
+    if (row.details && row.case_evidence === row.evidence) {
+      evidence.case = JSON.parse(row.details);
+      evidence.case.overdue = evidence.case.due <= now();
+    }
     if (includeId) evidence.evidence_id = await hash(row.evidence);
     return { ...evidence, endpoint_id: row.endpoint_id, endpoint: row.label, first_seen: row.first_seen,
       last_seen: row.last_seen, resolved_at: row.resolved_at, superseded_at: row.superseded_at, can_review: canReview };
   }
 
   findingsQuery() {
-    return `SELECT f.*,e.label,r.evidence AS review_evidence,r.verdict,r.note,r.actor,r.reviewed_at
+    return `SELECT f.*,e.label,c.details,c.evidence_id AS case_evidence,r.evidence AS review_evidence,r.verdict,r.note,r.actor,r.reviewed_at
       FROM findings f JOIN endpoints e ON f.endpoint_id=e.id
+      LEFT JOIN case_state c ON c.endpoint_id=f.endpoint_id AND c.finding_key=f.key
       LEFT JOIN effective_reviews r ON r.endpoint_id=f.endpoint_id AND r.finding_key=f.key`;
   }
 
@@ -336,14 +394,36 @@ export class FleetStore {
   }
 
   async alerts(staleAfter) {
-    const [endpoints, high] = await this.db.batch([
+    const [endpoints, high, missing] = await this.db.batch([
       this.endpointQuery(),
-      this.sql(`SELECT f.key,f.endpoint_id,e.label,f.first_seen,f.last_seen FROM findings f
-        JOIN endpoints e ON e.id=f.endpoint_id WHERE e.revoked_at IS NULL AND f.resolved_at IS NULL
-        AND f.superseded_at IS NULL AND f.severity='high' ORDER BY f.endpoint_id,f.key`)
+      this.sql(this.findingsQuery() + ` WHERE e.revoked_at IS NULL AND f.resolved_at IS NULL
+        AND f.superseded_at IS NULL AND (f.severity='high' OR c.details IS NOT NULL) ORDER BY f.endpoint_id,f.key`),
+      this.sql(`SELECT id FROM endpoints WHERE revoked_at IS NULL AND scan_status IN ('partial','empty')
+        AND EXISTS (SELECT 1 FROM json_each(inventory) WHERE json_extract(value,'$.status')='Not observed')`)
     ]);
-    const alerts = high.results.map(({ key, ...row }) => ({ ...row, type: "high_finding", id: "high:" + row.endpoint_id + ":" + key }));
-    for (const row of this.decorateEndpoints(endpoints.results, staleAfter)) {
+    const absent = new Set(missing.results.map(row => row.id));
+    const alerts = [], fleet = this.decorateEndpoints(endpoints.results, staleAfter);
+    const index = new Map(fleet.map(e => [e.id, e]));
+    for (const row of high.results) {
+      const f = await this.describeFinding(row, false), e = index.get(row.endpoint_id);
+      const healthy = !e.stale && e.scan_status === "complete";
+      const kind = f.case?.overdue ? "overdue" : "high";
+      if (kind === "high" && (f.severity !== "high" || (healthy &&
+          (f.effective_status === "confirmed_inactive" || f.case?.state === "accepted_risk")))) continue;
+      alerts.push({type: kind + "_finding", id: kind + ":" + e.id + ":" + row.key, endpoint_id:e.id,
+        label:e.label, rule:f.rule, severity:f.severity, effective_status:f.effective_status,
+        owner:f.case?.owner ?? e.assignment.owner ?? null, ticket:f.case?.ticket ?? null,
+        first_seen:f.first_seen, last_seen:f.last_seen});
+    }
+    for (const row of fleet) {
+      if (row.revoked_at) continue;
+      const add = type => alerts.push({type, id:type + ":" + row.id, endpoint_id:row.id, label:row.label,
+        status:row.scan_status, policy_state:row.policy_state, sequence_gap:row.sequence_gap, last_complete_scan:row.last_success});
+      if (["failed","partial","empty","unverified"].includes(row.scan_status))
+        add(row.scan_status === "failed" ? "scan_failed" : "coverage_degraded");
+      if (!["matched","unmanaged"].includes(row.policy_state)) add("policy_drift");
+      if (absent.has(row.id)) add("source_missing");
+      if (row.sequence_gap) add("sequence_gap");
       if (row.stale) alerts.push({ type: "stale_collector", id: "stale:" + row.id, endpoint_id: row.id,
         label: row.label, last_complete_scan: row.last_success });
     }

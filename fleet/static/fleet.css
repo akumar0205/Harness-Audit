@@ -40,6 +40,9 @@ summary small { display:block; margin-left:5rem; color:var(--muted); }
 .evidence { padding:.4rem 1rem .95rem 1.65rem; }
 .evidence code { overflow-wrap:anywhere; }
 .high { color:#8d332b; } .medium { color:#765009; } .low { color:#22447d; } .review { color:#645387; }
+form { display:flex; flex-wrap:wrap; gap:.5rem; }
+form > * { max-width:100%; }
+td code, td p { overflow-wrap:anywhere; }
 form { padding:.75rem; margin:.75rem 0; background:var(--soft); border:1px solid var(--line); }
 #token { width:100%; max-width:28rem; font-family:monospace; }
 .table-wrap { overflow:auto; margin-top:.75rem; }

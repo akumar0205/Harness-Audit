@@ -84,7 +84,7 @@ export async function body(request, limit) {
 
 export function reportTime(report) {
   const invalid = message => { throw new Problem(400, message); };
-  if (!fields(report, "schema_version scan_id sequence sampled_at collector_version policy status sources findings") ||
+  if (!fields(report, "schema_version scan_id sequence sampled_at collector_version policy status sources findings" + (report?.discovery !== undefined ? " discovery" : "")) ||
       ![1, 2].includes(report.schema_version) || !match(report.scan_id, UUID) ||
       !Number.isInteger(report.sequence) || report.sequence < 1 || report.sequence > 2147483647 ||
       !text(report.collector_version, 40) || !match(report.policy, HEX) ||
@@ -100,7 +100,12 @@ export function reportTime(report) {
     invalid("Invalid scan coverage");
   }
   const sourceKeys = new Set();
-  let incomplete = false;
+  const d = report.discovery;
+  if (d !== undefined && (!fields(d, "roots discovered excluded inaccessible truncated") ||
+      Object.values(d).some(n => !Number.isInteger(n) || n < 0 || n > 100000) || d.truncated > 1)) {
+    invalid("Invalid discovery summary");
+  }
+  let incomplete = Boolean(d?.truncated || d?.inaccessible);
   for (const source of sources) {
     const revised = report.schema_version === 2 && source?.status === "Scanned";
     const keys = "key harness scope file status controls" + (revised ? " revision" : "");

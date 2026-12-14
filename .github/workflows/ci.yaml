@@ -36,3 +36,31 @@ jobs:
       - run: node --test cloudflare/fleet/worker.test.mjs
       - run: npx --yes wrangler@4.153.0 d1 migrations apply DB --local --config cloudflare/fleet/wrangler.example.jsonc
       - run: npx --yes wrangler@4.153.0 deploy --dry-run --config cloudflare/fleet/wrangler.example.jsonc
+  native-packaging:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - if: runner.os == 'macOS'
+        run: |
+          python deploy/native.py pkg
+          pkgutil --payload-files dist/*.pkg
+      - if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --tool-path .wix wix --version 4.0.6
+          $env:PATH = "$pwd\.wix;$env:PATH"
+          python deploy/native.py msi
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm ruby-dev
+          sudo gem install fpm --no-document
+          python deploy/native.py deb
+          python deploy/native.py rpm
+          dpkg-deb --contents dist/*.deb
+          rpm -qlp dist/*.rpm

@@ -77,6 +77,8 @@ function renderFindings() {
     const summary = node("summary");
     summary.append(node("span", item.severity, "severity " + item.severity), node("strong", item.title),
       node("small", [item.endpoint, item.harness, item.file].join(" · ")));
+    if (item.case) summary.append(node("small", [item.case.owner, item.case.ticket,
+      item.case.overdue ? "Overdue" : item.case.state.replaceAll("_", " ")].join(" · ")));
     const evidence = node("div", undefined, "evidence");
     const basis = item.evidence_basis === "filesystem_observation" ? "Local filesystem observation" : "Configuration file observation";
     evidence.append(node("code", [item.rule, item.scope, item.field].join(" · ")),
@@ -85,7 +87,14 @@ function renderFindings() {
     const status = {confirmed_active: "Confirmed active", confirmed_inactive: "Confirmed inactive"};
     evidence.append(node("p", "Verification · " + (status[item.effective_status] || "Unverified")));
     if (item.review) evidence.append(node("p", item.review.note + " · " + item.review.by + " · " + when(item.review.at)));
-    if (data.admin && item.can_review) evidence.append(reviewForm(item));
+    if (item.review) evidence.append(node("p", "Review expires " + when(item.review.at + 604800)));
+    if (data.analyst && item.can_review) evidence.append(reviewForm(item));
+    if (item.case) {
+      const c = item.case;
+      evidence.append(node("p", [c.state.replaceAll("_", " "), c.owner, c.ticket, c.reason,
+        (c.overdue ? "Overdue since " : "Due ") + when(c.due), c.actor].join(" · ")));
+    }
+    if (data.analyst && !item.resolved_at && !item.superseded_at) evidence.append(caseForm(item));
     for (const control of item.controls) evidence.append(node("p", "Observed · " + control.value));
     const history = ["First seen " + when(item.first_seen), "Last seen " + when(item.last_seen)];
     if (item.resolved_at) history.push("Resolved " + when(item.resolved_at));
@@ -95,6 +104,50 @@ function renderFindings() {
     return row;
   });
   byId("finding-list").replaceChildren(...rows);
+}
+
+function caseForm(item) {
+  const form = node("form"), state = node("select"), feedback = node("p");
+  state.setAttribute("aria-label", "Case status");
+  const states = ["investigating", "assigned", "pending_verification"];
+  if (data.engineer && item.can_review) states.push("accepted_risk");
+  for (const value of states) {
+    const option = node("option", value.replaceAll("_", " "));
+    option.value = value;
+    option.selected = item.case?.state === value;
+    state.append(option);
+  }
+  form.append(node("strong", "Remediation"), state);
+  const inputs = {};
+  for (const [key, label] of Object.entries({owner:"Owner", ticket:"Ticket", reason:"Reason or evidence reference", due:"Deadline (local time)"})) {
+    const input = node("input");
+    inputs[key] = input;
+    input.required = true;
+    input.maxLength = key === "reason" ? 300 : 100;
+    input.placeholder = label;
+    input.setAttribute("aria-label", label);
+    if (key === "due") {
+      input.type = "datetime-local";
+      if (item.case) {
+        const date = new Date(item.case.due * 1000);
+        input.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+      }
+    } else input.value = item.case?.[key] || "";
+    form.append(input);
+  }
+  feedback.setAttribute("role", "status");
+  form.append(node("button","Save case"), feedback);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    try {
+      await api("admin/case", {endpoint_id:item.endpoint_id, finding_key:item.key, evidence_id:item.evidence_id,
+        state:state.value, owner:inputs.owner.value.trim(), ticket:inputs.ticket.value.trim(),
+        reason:inputs.reason.value.trim(), due:Math.floor(Date.parse(inputs.due.value)/1000)});
+      await refresh();
+      byId("status").textContent = "Case saved.";
+    } catch (error) { feedback.textContent = error.message; }
+  });
+  return form;
 }
 
 function reviewForm(item) {
@@ -136,12 +189,23 @@ function renderEndpoints() {
   byId("endpoint-list").replaceChildren(...data.endpoints.map((item) => {
     const row = node("tr");
     const state = item.revoked_at ? "Revoked" : [
-      item.stale ? "Stale" : "", item.scan_status || "Awaiting first scan"
+      item.stale ? "Stale" : "", item.scan_status || "Awaiting first scan",
+      "Policy " + item.policy_state, item.assignment?.group, item.assignment?.owner,
+      item.sequence_gap ? item.sequence_gap + " missing reports" : "",
+      item.discovery ? item.discovery.roots + " roots, " + item.discovery.discovered + " nested, " +
+        item.discovery.excluded + " excluded, " + item.discovery.inaccessible + " inaccessible" +
+        (item.discovery.truncated ? ", truncated" : "") : ""
     ].filter(Boolean).join(" · ");
     row.append(node("td", item.label), node("td", state), node("td", when(item.last_success)),
       node("td", when(item.last_received)),
       node("td", item.expected_count == null ? "Unverified" : item.coverage + " / " + item.expected_count));
     const action = node("td");
+    if (item.observed_policy) {
+      const details = node("details");
+      details.append(node("summary","Scan policy"), node("p","Collector " + item.collector_version),
+        node("code",item.observed_policy), node("p","Expected " + (item.assignment?.policy || "unassigned")));
+      action.append(details);
+    }
     const inspect = node("button", "View sources");
     inspect.type = "button";
     inspect.setAttribute("aria-label", "View sources for " + item.label);
@@ -159,6 +223,7 @@ function renderEndpoints() {
           byId("status").textContent = error.message;
         }
       });
+      rotate.hidden = Boolean(item.managed);
       action.append(rotate);
       const button = node("button", "Revoke");
       button.type = "button";
@@ -220,6 +285,58 @@ async function showInventory(id) {
   }
 }
 
+let activityVersion = 0;
+async function renderActivity() {
+  const version = ++activityVersion;
+  const panel = byId("activity");
+  panel.replaceChildren(node("p", "Loading alerts and changes…"));
+  try {
+    const [snapshot, bounds] = await Promise.all([api("alerts"), api("finding-events?limit=1")]);
+    const timeline = await api("finding-events?limit=50&after=" + Math.max(0, bounds.latest_cursor - 50));
+    if (version !== activityVersion) return;
+    const groups = new Map(), endpoints = new Map();
+    for (const e of data.endpoints) {
+      if (e.revoked_at) continue;
+      const name = e.assignment?.group || "Unassigned";
+      if (!groups.has(name)) groups.set(name, {total:0, complete:0, high:0, overdue:0});
+      const team = groups.get(name);
+      endpoints.set(e.id, team);
+      team.total++;
+      if (!e.stale && e.scan_status === "complete") team.complete++;
+    }
+    const alerts = snapshot.alerts.map(alert => {
+      const team = endpoints.get(alert.endpoint_id);
+      if (team && alert.type === "high_finding") team.high++;
+      if (team && alert.type === "overdue_finding") team.overdue++;
+      const row = node("details");
+      row.append(node("summary", [alert.label, alert.type.replaceAll("_"," "), alert.rule, alert.ticket].filter(Boolean).join(" · ")),
+        node("p", [alert.owner, alert.effective_status, alert.status, alert.policy_state].filter(Boolean).join(" · ")),
+        node("code",alert.id));
+      return row;
+    });
+    const table = node("table"), wrapper = node("div",undefined,"table-wrap");
+    const heading = node("tr");
+    for (const name of ["Group","Fresh and complete","High alerts","Overdue"]) heading.append(node("th",name));
+    table.append(heading);
+    for (const [name, team] of groups) {
+      const row = node("tr");
+      for (const cell of [name,team.complete + " / " + team.total,team.high,team.overdue]) row.append(node("td",cell));
+      table.append(row);
+    }
+    wrapper.append(table);
+    const changes = timeline.events.reverse().map(event => {
+      const row = node("details");
+      row.append(node("summary",[when(event.sampled_at),event.label,event.transition.replaceAll("_"," "),event.evidence.rule].join(" · ")),
+        node("p", event.evidence.title),node("code",event.finding_key));
+      return row;
+    });
+    panel.replaceChildren(wrapper, node("h3","Active alerts · " + alerts.length), ...alerts,
+      node("h3","Latest finding changes"), ...(changes.length ? changes : [node("p","No recent events.")]));
+  } catch (error) {
+    if (version === activityVersion) panel.replaceChildren(node("p",error.message));
+  }
+}
+
 async function refresh() {
   const version = ++requestVersion;
   byId("status").textContent = "Loading fleet data…";
@@ -234,6 +351,7 @@ async function refresh() {
     renderMetrics();
     renderFindings();
     renderEndpoints();
+    if (!byId("operations").hidden) renderActivity();
     byId("status").textContent = "";
   } catch (error) {
     if (version === requestVersion) byId("status").textContent = error.message;
@@ -241,13 +359,14 @@ async function refresh() {
 }
 
 function showView(section) {
-  for (const item of ["findings", "endpoints"]) {
+  if (section === "operations" && data) renderActivity();
+  for (const item of ["findings", "endpoints", "operations"]) {
     byId(item).hidden = item !== section;
     byId(item + "-tab").setAttribute("aria-pressed", String(item === section));
   }
 }
 
-for (const section of ["findings", "endpoints"]) {
+for (const section of ["findings", "endpoints", "operations"]) {
   byId(section + "-tab").addEventListener("click", () => showView(section));
 }
 function resetFilters() {

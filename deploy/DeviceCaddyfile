@@ -1,0 +1,21 @@
+{$HARNESS_DEVICE_HOST} {
+    tls {
+        client_auth {
+            mode require_and_verify
+            trust_pool file /etc/caddy/device-ca.pem
+        }
+    }
+    @device {
+        method POST
+        path /device/enroll /device/reports
+    }
+    handle @device {
+        reverse_proxy app:8090 {
+            header_up X-Device-Gateway {$HARNESS_DEVICE_SECRET}
+            header_up X-Device-Fingerprint {http.request.tls.client.fingerprint}
+            header_up -X-Audit-Gateway-Token
+            header_up -Authorization
+        }
+    }
+    respond 404
+}

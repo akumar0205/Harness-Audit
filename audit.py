@@ -121,6 +121,56 @@ def codex_managed_root():
     return Path("/etc/codex")
 
 
+def workspace_inventory(args):
+    """Enumerate approved trees without walking dependency or linked directories."""
+    roots = args.workspace or [Path.cwd()]
+    workspaces = list(dict.fromkeys(roots))
+    depth = getattr(args, "discover_depth", 0)
+    counters = dict(roots=len(workspaces), discovered=0, excluded=0, inaccessible=0, truncated=0)
+    if not depth:
+        return workspaces, counters
+    markers = {".git", ".codex", ".claude", ".pi", ".opencode", ".mcp.json", "opencode.json", "opencode.jsonc"}
+    skip = markers | {"node_modules", ".venv", "venv", "__pycache__", "vendor", ".hg", ".svn"}
+    skip.update(getattr(args, "exclude_dir", []))
+    seen = set()
+    from collections import deque
+    pending = deque((path.absolute(), 0) for path in workspaces)
+    budget = 50000
+    while pending:
+        path, level = pending.popleft()
+        if path in seen:
+            continue
+        seen.add(path)
+        if len(seen) > 5000 or len(workspaces) >= 500:
+            counters["truncated"] = 1
+            break
+        found = False
+        try:
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    budget -= 1
+                    if budget < 0:
+                        counters["truncated"] = 1
+                        pending.clear()
+                        break
+                    if entry.is_symlink() or getattr(entry, "is_junction", lambda: False)():
+                        counters["excluded"] += 1
+                        continue
+                    found |= entry.name in markers
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name in skip or level >= depth or (getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & 1024):
+                        counters["excluded"] += 1
+                    else:
+                        pending.append((Path(entry.path), level + 1))
+        except OSError:
+            counters["inaccessible"] += 1
+        if level and found:
+            workspaces.append(path)
+            counters["discovered"] += 1
+    return workspaces, counters
+
+
 def discover(args):
     def at(harness, scope, root, *paths, kind="config"):
         return [Source(harness, scope, root, Path(path), kind=kind) for path in paths]
@@ -178,7 +228,7 @@ def discover(args):
             yield from at("OpenCode", "User", opencode_data, "auth.json", "opencode.db", kind="credential")
             yield from at("Pi", "User", pi_dir, "auth.json", kind="credential")
             yield from at("Pi", "User", pi_dir, "sessions", kind="session")
-    for index, workspace in enumerate(args.workspace or [Path.cwd()], 1):
+    for index, workspace in enumerate(workspace_inventory(args)[0], 1):
         if not workspace.is_dir():
             raise ValueError(f"Workspace {index} is not a directory")
         scope = f"Workspace {index}"
@@ -196,6 +246,9 @@ def discover(args):
 
 
 def add_soc_options(parser):
+    parser.add_argument("--discover-depth", type=int, choices=range(0, 9), default=0,
+                        help="Search for nested workspaces under supplied roots to this depth")
+    parser.add_argument("--exclude-dir", action="append", default=[], help="Skip a directory basename during discovery")
     parser.add_argument("--allow-destination", metavar="HOST", action="append", default=[],
                         help="Check explicit destinations against these exact hostnames (repeatable)")
     parser.add_argument("--allow-code-sha256", metavar="HASH", action="append", default=[],
@@ -345,6 +398,10 @@ def scan(args, packs, source_identity=None, opaque=None):
     sources = []
     findings = []
     seen = set()
+    import copy
+    args = copy.copy(args)
+    args.workspace, discovery = workspace_inventory(args)
+    args.discover_depth = 0
     for source in discover(args):
         key = (source.harness, (source.root / source.relative).absolute())
         if key in seen:
@@ -413,7 +470,7 @@ def scan(args, packs, source_identity=None, opaque=None):
                reason, "Check the source file and its settings against the harness schema, then rescan.")
         findings.append(observations[-1])
     findings.sort(key=lambda finding: SEVERITY.index(finding["severity"]))
-    return {"schema_version": 1, "generated_at": datetime.now(timezone.utc).isoformat(),
+    return {"schema_version": 1, "discovery": discovery, "generated_at": datetime.now(timezone.utc).isoformat(),
             "sources": sources, "findings": findings,
             "harnesses": list(dict.fromkeys([*BUILTINS, *packs]))}
 
@@ -524,6 +581,11 @@ def main():
             totals = Counter(finding["severity"] for finding in report["findings"])
             print(f"Report written to {args.output} · {len(report['sources'])} sources · "
                   + " · ".join(f"{totals[level]} {level}" for level in SEVERITY))
+            discovery = report["discovery"]
+            if args.discover_depth:
+                print("Workspace discovery · " + json.dumps(discovery, sort_keys=True))
+                if discovery["truncated"] or discovery["inaccessible"]:
+                    return 2
             if args.fail_on and any(totals[level] for level in SEVERITY[:SEVERITY.index(args.fail_on) + 1]):
                 return 1
     except KeyboardInterrupt:

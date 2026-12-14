@@ -74,6 +74,83 @@ class FleetTest(unittest.TestCase):
         result = self.store.overview(86400, query=self.label)
         return [finding for finding in result["findings"] if finding["endpoint_id"] == endpoint]
 
+    def test_bounded_discovery_and_policy_enforcement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in [root, root / "private-repo", root / "vendor" / "ignored"]:
+                config = path / ".codex/config.toml"
+                config.parent.mkdir(parents=True)
+                config.write_text('approval_policy = "never"')
+            self.args.workspace = [root]
+            shallow = self.report(1)
+            self.assertEqual(len(shallow["sources"]), 1)
+            self.args.discover_depth = 2
+            report = self.report(2)
+            self.assertEqual(len(report["sources"]), 2)
+            self.assertEqual(report["discovery"]["discovered"], 1)
+            self.assertNotIn("private-repo", packed(report))
+            identity = self.enroll()
+            self.store.registry = {identity["endpoint_id"]: {"policy": report["policy"], "minimum":"0.4.0"}}
+            self.assertEqual(self.send(identity, shallow)[0], 200)
+            def alerts():
+                return {a["type"] for a in self.store.alerts(86400) if a["endpoint_id"] == identity["endpoint_id"]}
+            self.assertIn("policy_drift", alerts())
+            self.assertEqual(self.send(identity, report)[0], 200)
+            self.assertNotIn("policy_drift", alerts())
+            self.assertEqual(self.send(identity, dict(self.report(3),collector_version="0.3.0"))[0], 200)
+            self.assertIn("policy_drift", alerts())
+            (root / "private-repo/.codex/config.toml").write_text("broken = [")
+            partial = fleet_report(self.args, "13" * 32, 5)
+            self.assertEqual(self.send(identity, partial)[0], 200)
+            self.assertTrue({"coverage_degraded","sequence_gap"} <= alerts())
+
+    def test_case_roles_expiry_and_inactive_alerts(self):
+        import time
+        identity = self.enroll()
+        endpoint = identity["endpoint_id"]
+        self.send(identity, self.report(1))
+        finding = next(f for f in self.findings(endpoint) if f["severity"] == "high")
+        def alerts():
+            return [a["type"] for a in self.store.alerts(86400)
+                    if a["endpoint_id"] == endpoint and a["id"].endswith(finding["key"])]
+        actor = "triage@example.test"
+        args = dict(endpoint_id=endpoint, finding_key=finding["key"], evidence_id=finding["evidence_id"])
+        review = dict(args, verdict="confirmed_inactive", note="SOC-1")
+        path = "/api/v1/admin/review"
+        self.assertEqual(self.request(path, body=review, actor=actor)[0], 403)
+        self.app.analysts.add(actor)
+        self.assertEqual(self.request(path, body=review, actor=actor)[0], 200)
+        self.assertEqual(alerts(), [])
+        self.assertEqual(self.request(path, body=dict(review, verdict="confirmed_active"), actor=actor)[0], 200)
+        self.assertEqual(alerts(), ["high_finding"])
+        case = dict(args, state="accepted_risk", reason="Pilot", ticket="T-1", owner="QA", due=int(time.time())+120)
+        path = "/api/v1/admin/case"
+        self.assertEqual(self.request(path, body=case, actor=actor)[0], 403)
+        self.app.engineers.add(actor)
+        self.assertEqual(self.request(path, body=case, actor=actor)[0], 200)
+        self.assertEqual(alerts(), [])
+        with patch("fleet.store.time.time", return_value=case["due"]+1):
+            self.assertEqual(alerts(), ["overdue_finding"])
+        self.assertEqual(self.request("/api/v1/admin/revoke", body={"endpoint_id":endpoint}, actor=actor)[0], 403)
+
+    def test_certificate_provisioning(self):
+        from fleet.store import Unauthorized
+        fingerprint = secrets.token_hex(32)
+        self.app.device_secret = secrets.token_urlsafe()
+        self.app.devices = {fingerprint:self.label}
+        def request(path, data):
+            body = packed(data).encode()
+            return self.app.route({"REQUEST_METHOD":"POST", "PATH_INFO":path, "CONTENT_TYPE":"application/json",
+                                   "HTTP_X_DEVICE_FINGERPRINT":fingerprint, "HTTP_X_DEVICE_GATEWAY":self.app.device_secret,
+                                   "CONTENT_LENGTH":str(len(body)), "wsgi.input":io.BytesIO(body)})
+        self.assertEqual(self.request("/device/enroll",body={})[0], 401)
+        endpoint = request("/device/enroll", {})["endpoint_id"]
+        self.assertEqual(request("/device/reports", self.report(1))["status"], "accepted")
+        self.assertEqual(request("/device/enroll", {}), {"endpoint_id":endpoint, "sequence":1})
+        self.store.revoke(self.admin_email, endpoint)
+        with self.assertRaises(Unauthorized):
+            request("/device/enroll", {})
+
     def test_enrollment_identity_retry_and_revocation(self):
         identity = self.enroll()
         newer = self.report(2)
