@@ -156,10 +156,18 @@ class App:
         engineer = admin or actor in self.engineers
         analyst = engineer or actor in self.analysts
         assets = {"/": ("index.html", "text/html"), "/fleet.css": ("fleet.css", "text/css"),
+                  "/actions.js": ("actions.js", "text/javascript"), "/actions.css": ("actions.css", "text/css"),
                   "/fleet.js": ("fleet.js", "text/javascript")}
         if method == "GET" and path in assets:
             name, content = assets[path]
             return content, (BASE / "static" / name).read_bytes()
+        if method == "GET" and path.startswith("/api/v1/investigations/"):
+            parts = path.split("/")
+            if len(parts) == 6 and len(parts[4]) == 36 and hex_key(parts[5]):
+                detail = self.store.investigation(parts[4], parts[5])
+                if detail:
+                    return detail
+            raise Problem("404 Not Found", "Finding unavailable")
         if method == "GET" and path == "/api/v1/overview":
             options = filters(environ.get("QUERY_STRING", ""))
             return dict(self.store.overview(self.stale_after, **options), admin=admin, analyst=analyst, engineer=engineer, demo=self.demo)
@@ -286,6 +294,9 @@ def production():
     if (not isinstance(app.devices, dict) or (app.devices and len(app.device_secret) < 32)
             or any(not hex_key(k) or not string(v, 100) for k, v in app.devices.items())):
         raise ValueError("Invalid managed device configuration")
+    store.contexts = json.loads(os.getenv("HARNESS_CONTEXT") or "{}")
+    if not isinstance(store.contexts, dict) or any(not isinstance(v, dict) for v in store.contexts.values()):
+        raise ValueError("Expected per-collector context objects")
     store.registry = validate_registry(json.loads(os.getenv("HARNESS_BASELINES") or "{}"))
     app.analysts = set(os.getenv("HARNESS_ANALYSTS", "").lower().replace(" ", "").split(",")) - {""}
     app.engineers = set(os.getenv("HARNESS_ENGINEERS", "").lower().replace(" ", "").split(",")) - {""}

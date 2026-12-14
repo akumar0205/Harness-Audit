@@ -1,0 +1,202 @@
+{
+  "CDX-001": {
+    "target": "workspace-write or read-only",
+    "verify": "Compare the active profile and system requirements. Verify the session limits writes to approved locations.",
+    "impact": "Builds writing outside the workspace may need approved roots."
+  },
+  "CDX-002": {
+    "target": "on-request",
+    "verify": "Check the active approval policy and whether the workflow is unattended. Confirm the session shows the intended prompt policy.",
+    "impact": "Unattended jobs may pause for approval."
+  },
+  "CDX-003": {
+    "target": "Network disabled unless authorized",
+    "verify": "Inspect workspace network permissions and approved provider access. Verify the effective network restriction.",
+    "impact": "Dependency downloads may require an approved proxy."
+  },
+  "CDX-004": {
+    "target": "Only reviewed hook handlers",
+    "verify": "Compare loaded hooks with the approved handler inventory. Confirm unapproved hooks no longer load.",
+    "impact": "Automated checks may stop running."
+  },
+  "CDX-005": {
+    "target": "Only required writable roots",
+    "verify": "Compare effective writable paths with the project inventory. Confirm extra roots are removed.",
+    "impact": "Shared build caches may need separate approval."
+  },
+  "CDX-006": {
+    "target": "Prompt logging disabled unless authorized",
+    "verify": "Check telemetry policy and verify prompt content is excluded at the destination.",
+    "impact": "Debugging data may be reduced."
+  },
+  "CDX-007": {
+    "target": "Isolated profiles only",
+    "verify": "Review managed requirements. Confirm the approved allowlist excludes full access.",
+    "impact": "Policy changes can affect every managed project."
+  },
+  "CDX-008": {
+    "target": ":workspace or an approved isolated profile",
+    "verify": "Check the selected profile and managed requirements. Confirm a fresh session is isolated.",
+    "impact": "Tools may lose access to external files."
+  },
+  "CDX-009": {
+    "target": "Reviewed profile matching project needs",
+    "verify": "Compare the selected profile with approved paths and network permissions. Verify the merged profile.",
+    "impact": "Profile updates can affect several tools."
+  },
+  "CLD-001": {
+    "target": "Approved permission mode",
+    "verify": "Check installed version and setting precedence. Verify the active mode requires approved prompts.",
+    "impact": "Automation may pause."
+  },
+  "CLD-002": {
+    "target": "Scoped tool grants only",
+    "verify": "Review merged allow, ask and deny rules. Verify no broad shell or write grant remains effective.",
+    "impact": "Previously automatic tool calls may prompt."
+  },
+  "CLD-003": {
+    "target": "sandbox.enabled = true where supported",
+    "verify": "Check platform support and the effective Bash sandbox. Verify isolation in a new session.",
+    "impact": "Some shell workflows may need narrower file access."
+  },
+  "CLD-004": {
+    "target": "Explicit project MCP approvals",
+    "verify": "Compare enabled project servers with approved services. Verify each requires review.",
+    "impact": "New integrations require manual approval."
+  },
+  "CLD-005": {
+    "target": "Reviewed lifecycle handlers only",
+    "verify": "Identify the loaded hook layer. Verify only approved handlers remain enabled.",
+    "impact": "Project automation may change."
+  },
+  "CLD-006": {
+    "target": "failIfUnavailable=true and allowUnsandboxedCommands=false",
+    "verify": "Check managed settings and sandbox availability. Verify fallback and unsandboxed retries are blocked.",
+    "impact": "Unsupported hosts may be unable to start sandboxed work."
+  },
+  "CLD-007": {
+    "target": "Only documented sandbox exclusions",
+    "verify": "Review each excluded command locally. Confirm the active exclusion list matches approvals.",
+    "impact": "Excluded tools may need a sandbox-compatible configuration."
+  },
+  "OPC-001": {
+    "target": "Scoped resource access or prompt",
+    "verify": "Check rule order and active agent overrides. Confirm broad grants are absent in the merged permissions.",
+    "impact": "Some tool calls may require approval."
+  },
+  "OPC-002": {
+    "target": "Scoped legacy permissions",
+    "verify": "Check which permission format the installed version loads. Verify the effective rules restrict sensitive tools.",
+    "impact": "Older clients may need separate configuration."
+  },
+  "OPC-003": {
+    "target": "Approved plugins and versions only",
+    "verify": "Compare loaded plugins with trusted release records. Confirm unauthorized plugins have been removed.",
+    "impact": "Plugin features may be unavailable."
+  },
+  "OPC-004": {
+    "target": "Require approval or deny outside-directory access",
+    "verify": "Review the final external_directory rule including agent overrides. Verify the boundary in the effective policy.",
+    "impact": "External project dependencies may need exceptions."
+  },
+  "MCP-001": {
+    "target": "Approved local process and package",
+    "verify": "Review the executable and package provenance locally. Verify the enabled server matches the approved version.",
+    "impact": "Tools may disappear if the server is removed."
+  },
+  "MCP-002": {
+    "target": "Authenticated HTTPS",
+    "verify": "Check the service owner and TLS support. Confirm the configured transport and certificate validation after the change.",
+    "impact": "Clients may need a new trust chain."
+  },
+  "MCP-003": {
+    "target": "No user information in URLs",
+    "verify": "Review credential exposure with the service owner. Confirm rotation if necessary and verify credentials no longer appear in URLs.",
+    "impact": "Existing sessions may need reauthentication."
+  },
+  "MCP-004": {
+    "target": "Valid approved service address",
+    "verify": "Validate the address locally against the registered service. Confirm parsing succeeds on rescan.",
+    "impact": "The integration may need reconnection."
+  },
+  "PI-001": {
+    "target": "ask or never",
+    "verify": "Check saved decisions and parent directory trust. Verify a new project requires approval or stays untrusted.",
+    "impact": "Developers may see additional prompts."
+  },
+  "PI-002": {
+    "target": "Approved pinned packages",
+    "verify": "Compare declarations against approved releases. Verify loaded packages match the reviewed versions.",
+    "impact": "Package features may change."
+  },
+  "PI-003": {
+    "target": "Approved extension locations",
+    "verify": "Check extension provenance and loaded paths. Verify only approved extensions load.",
+    "impact": "Custom commands may become unavailable."
+  },
+  "PI-004": {
+    "target": "Approved shell and startup behavior",
+    "verify": "Review shell selection and startup overrides locally. Confirm the intended shell is active.",
+    "impact": "Shell-specific tasks may change."
+  },
+  "PI-005": {
+    "target": "Reviewed credential providers only",
+    "verify": "Review the value provider and execution context locally. Confirm approved credential resolution.",
+    "impact": "Tools may require reauthentication."
+  },
+  "PI-006": {
+    "target": "Only current approved trust decisions",
+    "verify": "Check inherited trust and saved approvals. Confirm retired projects no longer have trust.",
+    "impact": "Users may need to approve projects again."
+  },
+  "PI-007": {
+    "target": "Approved session storage",
+    "verify": "Check storage permissions, retention and sync policy. Verify new sessions use approved storage.",
+    "impact": "History may need controlled migration."
+  },
+  "CRED-001": {
+    "target": "No inline credentials",
+    "verify": "Confirm the credential type locally. Refer suspected exposure for rotation and verify a secret reference replaces it.",
+    "impact": "Dependent services may need updated credentials."
+  },
+  "DST-001": {
+    "target": "Approved destinations only",
+    "verify": "Check the host against the approved provider inventory. Confirm the configured destination and network records agree.",
+    "impact": "Provider access may change."
+  },
+  "PKG-001": {
+    "target": "Approved package reference",
+    "verify": "Compare package and version with the approved inventory. Confirm the installed release matches.",
+    "impact": "Package compatibility may change."
+  },
+  "CODE-001": {
+    "target": "Approved entry point hashes",
+    "verify": "Review code provenance and dependencies. Verify the resulting hash against the trusted build.",
+    "impact": "Unapproved extensions may stop loading."
+  },
+  "DATA-001": {
+    "target": "Access restricted to the intended account",
+    "verify": "Review file mode and effective ACLs. Confirm unrelated accounts lack access.",
+    "impact": "Shared accounts may lose access."
+  },
+  "DATA-002": {
+    "target": "Approved storage target",
+    "verify": "Verify the link target and permissions without opening stored content. Confirm the approved target is used.",
+    "impact": "Changing storage can affect sign-in."
+  },
+  "DATA-003": {
+    "target": "Within approved retention window",
+    "verify": "Check legal holds before applying retention. Verify remaining artifacts meet the approved age limit.",
+    "impact": "Historical sessions may become unavailable."
+  },
+  "DATA-004": {
+    "target": "Storage outside unapproved sync roots",
+    "verify": "Review sync policy and destination. Confirm new state stays within approved storage.",
+    "impact": "History may become device-local."
+  },
+  "SCAN-001": {
+    "target": "Readable, supported configuration",
+    "verify": "Validate syntax and scheduled-account permissions. Require a complete rescan of this source.",
+    "impact": "Some findings may appear only after coverage recovers."
+  }
+}

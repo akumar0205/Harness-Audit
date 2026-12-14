@@ -97,14 +97,30 @@ footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-si
   .summary-grid { grid-template-columns: 4.25rem minmax(0, 1fr); gap: .13rem .35rem; }
   .harness { grid-column: 2; }
 }
+/*actions.css*/
+#investigations { display:grid; gap:.55rem; margin:.8rem 0 1.3rem; }
+@media(min-width:960px) {
+  #investigations { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  #investigations button { overflow-wrap:anywhere; }
+}
+#investigations button { display:flex; align-items:center; justify-content:space-between; gap:.55rem; border-radius:.45rem; padding:.75rem; text-align:left; }
+#investigations button[aria-pressed=true] { background:#e9f3e8; border-color:#578465; }
+#investigations small { color:var(--quiet); display:block; }
+#investigations b { background:#eff3ed; padding:.15rem .55rem; border-radius:.3rem; }
+#finding-list > details[open] { border:1px solid var(--line); border-radius:.45rem; margin-block:.5rem; }
+#finding-list > details[open] > summary { border-bottom:1px solid var(--line); }
+#finding-list .investigation summary { background:transparent; }
+.sample-label { display:inline-block; color:#744510; background:#fff1d7; border-radius:.3rem; padding:.25rem .55rem; margin-bottom:.6rem; font-size:.9rem; }
+.sample-label[hidden] { display:none; }
 </style>
 </head>
 <body>
 <header><div class="shell"><div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>Harness Audit</div><button id="export" type="button">Export JSON</button></div></header>
 <main>
   <div class="report-heading"><div class="shell">
+    <span class="sample-label" hidden id="sample-label">Synthetic sample · Inventory, prior events and fleet totals are illustrative</span>
     <h1>Configuration audit</h1>
-    <p class="intro muted">Security findings and observed settings across coding agent harnesses.</p>
+    <p class="intro muted">Compare settings, verify exposure and prepare a remediation ticket.</p>
     <p class="timestamp muted" id="timestamp"></p>
   </div></div>
   <div class="shell">
@@ -116,7 +132,9 @@ footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-si
     </nav>
     <div>
       <section id="findings" aria-labelledby="findings-heading">
-        <h2 id="findings-heading">Findings</h2>
+        <h2 id="findings-heading">Investigate by source</h2>
+        <div id="investigations"></div>
+        <h2>Findings</h2>
         <div class="filters">
           <label class="sr" for="search">Search findings</label><input id="search" type="search" placeholder="Search findings">
           <label class="sr" for="severity">Severity</label><select id="severity"><option value="">All severities</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="review">Review</option></select>
@@ -140,6 +158,7 @@ footer { padding-block: .9rem 1.3rem; border-top: 1px solid var(--line); font-si
 <script>
 "use strict";
 
+/*actions.js*/
 const report = JSON.parse(document.getElementById("payload").textContent);
 const byId = (id) => document.getElementById(id);
 const sources = new Map(report.sources.map((source) => [source.id, source]));
@@ -175,20 +194,60 @@ for (const name of report.harnesses) {
   byId("harness").append(option);
 }
 
+let selected = null;
+byId("sample-label").hidden = !report.synthetic;
+const clusters = new Map();
+for (const f of report.findings) {
+  if (!clusters.has(f.source)) clusters.set(f.source,[]);
+  clusters.get(f.source).push(f);
+}
+for (const [id,rows] of clusters) {
+  const source = sources.get(id);
+  const button = element("button");
+  button.setAttribute("aria-pressed","false");
+  const name = element("span","",source.harness + " · " + source.file);
+  name.append(element("small","",source.scope + " · " + rows.filter(f=>f.severity==="high").length + " high"));
+  button.append(name,element("b","",rows.length));
+  button.onclick = () => {
+    selected = selected === id ? null : id;
+    for (const entry of byId("investigations").children) entry.setAttribute("aria-pressed",String(entry===button && selected!==null));
+    for (const input of ["search","severity","harness"]) byId(input).value="";
+    renderFindings();
+    const first = byId("finding-list").firstElementChild;
+    if (first) first.open=true;
+  };
+  byId("investigations").append(button);
+}
+
+function focusFinding(key) {
+  selected = null;
+  for (const button of byId("investigations").children) button.setAttribute("aria-pressed","false");
+  for (const input of ["search","severity","harness"]) byId(input).value="";
+  renderFindings();
+  const card = byId("finding-" + key);
+  if (card) { card.open=true; card.scrollIntoView({block:"start"}); }
+}
+
 function renderFindings() {
   const search = byId("search").value.trim().toLowerCase();
   const severity = byId("severity").value;
   const harness = byId("harness").value;
   const matches = report.findings.filter((finding) => {
     const source = sources.get(finding.source);
-    return (!severity || severity === finding.severity) &&
+    return (selected === null || finding.source === selected) && (!severity || severity === finding.severity) &&
       (!harness || harness === source.harness) &&
-      [finding.title, finding.rule, finding.field, finding.why, finding.fix, source.file, source.harness, source.scope]
+      [finding.title, finding.rule, finding.field, finding.why, finding.fix, ...Object.values(finding.context || {}), ...(finding.controls || []).map(c=>c.value), source.file, source.harness, source.scope]
         .some((value) => value.toLowerCase().includes(search));
   });
   const list = byId("finding-list");
   list.replaceChildren();
   byId("results").textContent = matches.length + " of " + report.findings.length + " findings";
+  if (selected !== null) {
+    const reset = element("button","","Clear source filter");
+    reset.type="button";
+    reset.onclick=()=>byId("investigations").querySelector('[aria-pressed="true"]').click();
+    byId("results").append(" · ",reset);
+  }
   if (!matches.length) {
     let message = "No findings matched these filters.";
     if (!report.findings.length) message = report.sources.length
@@ -199,17 +258,23 @@ function renderFindings() {
   for (const finding of matches) {
     const source = sources.get(finding.source);
     const card = element("details");
+    card.id = "finding-" + finding.key;
+    card.open = Boolean(report.synthetic && matches[0] === finding && !location.hash);
     const summary = element("summary");
     const grid = element("span", "summary-grid");
     const title = element("span");
-    title.append(element("strong", "", finding.title), element("code", "file", source.file + " · " + source.scope));
+    title.append(element("strong", "", finding.rule + " · " + finding.title), element("code", "file", source.file + " · " + source.scope));
     grid.append(element("span", "tag " + finding.severity, finding.severity), title,
       element("span", "harness", source.harness));
     summary.append(grid);
     const body = element("div", "detail");
-    const fix = element("p");
-    fix.append(element("strong", "", "Remediation"), document.createTextNode(" · " + finding.fix));
-    body.append(element("p", "muted", finding.rule + " · " + finding.field), element("p", "", finding.why), fix);
+    const item = {...finding, harness:source.harness,file:source.file,scope:source.scope};
+    const link = (location.protocol.startsWith("http") ? location.href.split("#")[0] : "") + "#" + card.id;
+    body.append(investigationPanel({item,play:finding.play,context:finding.context,
+      related:clusters.get(finding.source).filter(other=>other!==finding),history:finding.history || [],
+      exposure:finding.exposure, counts:finding.counts, synthetic:report.synthetic, link,
+      degraded:source.status!=="Scanned" || Boolean(report.discovery?.inaccessible || report.discovery?.truncated),
+      navigate:key=>{location.hash="finding-"+key;focusFinding(key);}}));
     card.append(summary, body);
     list.append(card);
   }
@@ -261,6 +326,13 @@ byId("export").addEventListener("click", () => {
 
 renderFindings();
 renderSources();
+function followLink() {
+  if (!location.hash.startsWith("#finding-")) return;
+  byId("findings-tab").click();
+  focusFinding(location.hash.slice(9));
+}
+window.addEventListener("hashchange",followLink);
+followLink();
 </script>
 </body>
 </html>

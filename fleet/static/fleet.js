@@ -72,7 +72,10 @@ function renderFindings() {
   byId("finding-pages").hidden = data.page === 1 && last >= data.total;
   byId("previous-page").disabled = data.page === 1;
   byId("next-page").disabled = last >= data.total;
-  const rows = findings.map((item) => {
+  byId("finding-list").replaceChildren(...findings.map(item=>findingRow(item)));
+}
+
+function findingRow(item, detail) {
     const row = node("details");
     const summary = node("summary");
     summary.append(node("span", item.severity, "severity " + item.severity), node("strong", item.title),
@@ -80,12 +83,31 @@ function renderFindings() {
     if (item.case) summary.append(node("small", [item.case.owner, item.case.ticket,
       item.case.overdue ? "Overdue" : item.case.state.replaceAll("_", " ")].join(" · ")));
     const evidence = node("div", undefined, "evidence");
-    const basis = item.evidence_basis === "filesystem_observation" ? "Local filesystem observation" : "Configuration file observation";
-    evidence.append(node("code", [item.rule, item.scope, item.field].join(" · ")),
-      node("p", "Evidence · " + basis),
-      node("p", item.why), node("p", "Remediation · " + item.fix));
-    const status = {confirmed_active: "Confirmed active", confirmed_inactive: "Confirmed inactive"};
-    evidence.append(node("p", "Verification · " + (status[item.effective_status] || "Unverified")));
+    const panel = node("div");
+    evidence.append(panel);
+    row.addEventListener("toggle", async () => {
+      if (!row.open || panel.dataset.loaded) return;
+      panel.textContent="Loading investigation…";
+      try {
+        const result = detail || await api("investigations/" + item.endpoint_id + "/" + item.key);
+        if (item.evidence_id !== result.item.evidence_id) throw new Error("Evidence changed. Refresh to review.");
+        const index = new Map(data.endpoints.map(e=>[e.id,e]));
+        const endpoint = index.get(item.endpoint_id);
+        const teams = new Map();
+        for (const id of result.affected) {
+          const group = index.get(id)?.assignment?.group || "Unassigned";
+          teams.set(group,(teams.get(group)||0)+1);
+        }
+        const exposure = result.affected.length + " active collectors with open observations. " +
+          Array.from(teams, ([name,count])=>name+" · "+count).join(" / ");
+        const context = {owner:endpoint?.assignment?.owner,group:endpoint?.assignment?.group,...result.context};
+        const link = location.origin + "/#finding/" + item.endpoint_id + "/" + item.key;
+        panel.replaceChildren(investigationPanel({...result,context,exposure,link,
+          degraded:!endpoint || endpoint.stale || endpoint.scan_status!=="complete",
+          navigate:key=>{ location.hash="finding/" + item.endpoint_id + "/" + key; }}));
+        panel.dataset.loaded="true";
+      } catch (error) { panel.textContent=error.message; }
+    });
     if (item.review) evidence.append(node("p", item.review.note + " · " + item.review.by + " · " + when(item.review.at)));
     if (item.review) evidence.append(node("p", "Review expires " + when(item.review.at + 604800)));
     if (data.analyst && item.can_review) evidence.append(reviewForm(item));
@@ -95,16 +117,32 @@ function renderFindings() {
         (c.overdue ? "Overdue since " : "Due ") + when(c.due), c.actor].join(" · ")));
     }
     if (data.analyst && !item.resolved_at && !item.superseded_at) evidence.append(caseForm(item));
-    for (const control of item.controls) evidence.append(node("p", "Observed · " + control.value));
     const history = ["First seen " + when(item.first_seen), "Last seen " + when(item.last_seen)];
     if (item.resolved_at) history.push("Resolved " + when(item.resolved_at));
     if (item.superseded_at) history.push("Superseded by a collector upgrade " + when(item.superseded_at));
     evidence.append(node("p", history.join(" · ")));
     row.append(summary, evidence);
     return row;
-  });
-  byId("finding-list").replaceChildren(...rows);
 }
+
+async function followFinding() {
+  const panel = byId("linked-finding");
+  panel.replaceChildren();
+  const match = location.hash.match(/^#finding\/([a-f0-9-]{36})\/([a-f0-9]{64})$/);
+  if (!data || !match) return;
+  showView("findings");
+  try {
+    const detail = await api("investigations/" + match[1] + "/" + match[2]);
+    if (match[0] !== location.hash) return;
+    const row = findingRow(detail.item,detail);
+    const close = node("button","Clear linked finding");
+    close.onclick = () => {location.hash="";};
+    panel.replaceChildren(close,row);
+    row.open = true;
+    panel.scrollIntoView();
+  } catch (error) {panel.textContent=error.message;}
+}
+window.addEventListener("hashchange",followFinding);
 
 function caseForm(item) {
   const form = node("form"), state = node("select"), feedback = node("p");
@@ -312,6 +350,12 @@ async function renderActivity() {
       row.append(node("summary", [alert.label, alert.type.replaceAll("_"," "), alert.rule, alert.ticket].filter(Boolean).join(" · ")),
         node("p", [alert.owner, alert.effective_status, alert.status, alert.policy_state].filter(Boolean).join(" · ")),
         node("code",alert.id));
+      if (alert.link) {
+        const open = node("a","Open investigation");
+        open.href = alert.link;
+        row.append(node("p"));
+        row.lastChild.append(open);
+      }
       return row;
     });
     const table = node("table"), wrapper = node("div",undefined,"table-wrap");
@@ -328,6 +372,10 @@ async function renderActivity() {
       const row = node("details");
       row.append(node("summary",[when(event.sampled_at),event.label,event.transition.replaceAll("_"," "),event.evidence.rule].join(" · ")),
         node("p", event.evidence.title),node("code",event.finding_key));
+      const open = node("a","Open investigation");
+      open.href = "#finding/" + event.endpoint_id + "/" + event.finding_key;
+      row.append(node("p"));
+      row.lastChild.append(open);
       return row;
     });
     panel.replaceChildren(wrapper, node("h3","Active alerts · " + alerts.length), ...alerts,
@@ -351,6 +399,7 @@ async function refresh() {
     renderMetrics();
     renderFindings();
     renderEndpoints();
+    followFinding();
     if (!byId("operations").hidden) renderActivity();
     byId("status").textContent = "";
   } catch (error) {

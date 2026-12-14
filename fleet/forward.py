@@ -19,11 +19,28 @@ def payload(sink, event):
         return {"sourcetype":"harness:audit", "event":event}
     if sink == "sentinel":
         return [event]
+    if sink in ("jira", "servicenow"):
+        message = " · ".join(str(value) for value in ("Harness Audit", event.get("rule",event["type"]),
+                             event.get("title"),event.get("label")) if value)[:220]
+        origin = os.getenv("HARNESS_DASHBOARD_ORIGIN", "").rstrip("/")
+        lines = [f"Alert · {event['id']}"]
+        for key in ("severity","effective_status","harness","scope","file","field","observed","baseline",
+                    "target","why","fix","validation","owner","ticket","due"):
+            value = event.get(key)
+            if key == "due" and value:
+                value = time.strftime("%Y-%m-%d %H:%M UTC",time.gmtime(value))
+            if value:
+                lines.append(key.replace("_"," ").title() + " · " + str(value))
+        if event.get("link"):
+            lines.append("Finding · " + origin + event["link"])
+        lines.append("Close after a complete rescan and runtime verification. Attach the evidence reference.")
     if sink == "jira":
         return {"fields":{"project":{"key":os.environ["HARNESS_JIRA_PROJECT"]},
-                          "issuetype":{"name":os.getenv("HARNESS_ISSUE_TYPE","Task")}, "summary":message}}
+                          "issuetype":{"name":os.getenv("HARNESS_ISSUE_TYPE","Task")}, "summary":message,
+                          "description":{"type":"doc","version":1,"content":[
+                              {"type":"paragraph","content":[{"type":"text","text":line}]} for line in lines]}}}
     if sink == "servicenow":
-        return {"short_description":message, "correlation_id":event["id"]}
+        return {"short_description":message, "description":"\n".join(lines), "correlation_id":event["id"]}
     if sink == "slack":
         return {"text":message}
     if sink == "teams":

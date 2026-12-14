@@ -3,7 +3,7 @@ import { FleetStore } from "./store.mjs";
 import { Problem, HEX, SEVERITIES, TOKEN, UUID, authorization, body, fields, match, reportTime, text } from "./protocol.mjs";
 
 const collectorRoutes = new Set(["/api/v1/enroll", "/api/v1/reports", "/api/v1/rotate"]);
-const assetRoutes = new Set(["/", "/fleet.css", "/fleet.js"]);
+const assetRoutes = new Set(["/", "/fleet.css", "/fleet.js", "/actions.js", "/actions.css"]);
 const security = {
   "cache-control": "no-store",
   "content-security-policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -126,6 +126,7 @@ export default {
       const member = list => (list || "").toLowerCase().split(",").some(x => x.trim() === actor);
       const engineer = admin || member(env.HARNESS_ENGINEERS);
       const analyst = engineer || member(env.HARNESS_ANALYSTS);
+      store.contexts = JSON.parse(env.HARNESS_CONTEXT || "{}");
       const staleAfter = positive(env.STALE_SECONDS, 86400, 60, 31536000);
       if (request.method === "POST" && path.startsWith("/api/v1/admin/")) {
         if (!admin && !(analyst && ["/api/v1/admin/review","/api/v1/admin/case"].includes(path))) throw new Problem(403, "Administrator access required");
@@ -139,6 +140,12 @@ export default {
           return new Response(asset.body, { status: asset.status, headers });
         }
         if (request.method === "GET") {
+          if (path.startsWith("/api/v1/investigations/")) {
+            const parts = path.split("/");
+            if (parts.length === 6 && match(parts[4], UUID) && match(parts[5], HEX))
+              return response(await store.investigation(parts[4], parts[5]));
+            throw new Problem(404,"Finding unavailable");
+          }
           if (path === "/api/v1/overview") return response({...await store.overview(staleAfter, filters(url), admin), analyst, engineer});
           if (path === "/api/v1/alerts") return response(await store.alerts(staleAfter));
           if (path === "/api/v1/finding-events") {

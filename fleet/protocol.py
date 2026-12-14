@@ -8,7 +8,7 @@ import uuid
 from rules import SEVERITY
 
 VERSION = 2
-COLLECTOR_VERSION = "0.4.0"
+COLLECTOR_VERSION = "0.4.1"
 MAX_BODY = 2 * 1024 * 1024
 HEX = re.compile(r"[a-f0-9]{64}")
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")

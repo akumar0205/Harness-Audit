@@ -1,3 +1,4 @@
+import plays from "../../fleet/static/playbooks.json" with {type:"json"};
 import { Problem, canonical, hash, now, token } from "./protocol.mjs";
 
 const OPEN = "resolved_at IS NULL AND superseded_at IS NULL";
@@ -393,6 +394,62 @@ export class FleetStore {
       page: filters.page, page_size: filters.size, admin, demo: false };
   }
 
+  contextFor(item, includeActivity = false) {
+    const input = this.contexts?.[item.endpoint_id] || {}, out = {};
+    const copy = (key, value, max) => {
+      if (typeof value === "string" && value.length && value.length <= max && !/[\x00-\x1f\x7f]/.test(value))
+        out[key] = value;
+    };
+    for (const key of ["asset","account","owner","group","environment","criticality"]) copy(key,input[key],100);
+    copy("repository",input.repositories?.[item.source],180);
+    copy("version",input.versions?.[item.harness],180);
+    copy("target",input.targets?.[item.rule],180);
+    copy("control",input.controls?.[item.rule],180);
+    const record = input.activity?.[item.key];
+    if (includeActivity && record && record.evidence_id === item.evidence_id &&
+        Number.isInteger(record.observed) && Number.isInteger(record.expires) &&
+        record.observed <= now() && now() < record.expires && record.expires <= record.observed + 604800 &&
+        typeof record.reference === "string" && record.reference.length && record.reference.length <= 100 &&
+        ["process_seen","activity_under_review","no_match"].includes(record.signal)) {
+      const {reference, observed, expires, signal} = record;
+      out.activity = {reference, observed, expires, signal};
+    }
+    return out;
+  }
+
+  async investigation(id, key) {
+    const row = await this.sql(this.findingsQuery() +
+      " WHERE f.endpoint_id=? AND f.key=? AND e.revoked_at IS NULL", id, key).first();
+    if (!row) throw new Problem(404, "Finding unavailable");
+    const item = await this.describeFinding(row);
+    const [peers, affected, history] = await this.db.batch([
+      this.sql(`SELECT evidence FROM findings WHERE endpoint_id=? AND source=? AND key<>?
+        AND ${OPEN} ORDER BY key LIMIT 25`,id,item.source,key),
+      this.sql(this.findingsQuery() + `
+        WHERE e.revoked_at IS NULL AND f.resolved_at IS NULL AND f.superseded_at IS NULL
+        AND json_extract(f.evidence,'$.rule')=?`,item.rule),
+      this.sql(`SELECT transition,sampled_at,evidence FROM finding_events WHERE endpoint_id=? AND finding_key=?
+        ORDER BY position DESC LIMIT 12`,id,key)
+    ]);
+    const counts = {"Open findings":affected.results.length,"Confirmed active":0,"Confirmed inactive":0,
+      "Unverified":0,"Accepted risk":0,"Overdue":0};
+    for (const record of affected.results) {
+      const observation = await this.describeFinding(record,false);
+      const status = observation.effective_status;
+      counts[status === "confirmed_active" ? "Confirmed active" : status === "confirmed_inactive" ? "Confirmed inactive" : "Unverified"]++;
+      if (observation.case?.overdue) counts.Overdue++;
+      else if (observation.case?.state === "accepted_risk") counts["Accepted risk"]++;
+    }
+    return {item, counts, context:this.contextFor(item,true), play:plays[item.rule] || {},
+      related: peers.results.map(r => {
+        const {key, title, rule, field, severity} = JSON.parse(r.evidence);
+        return {key, title, rule, field, severity};
+      }),
+      affected: [...new Set(affected.results.map(r => r.endpoint_id))],
+      history: history.results.map(r => ({transition:r.transition,at:r.sampled_at,
+        values:(JSON.parse(r.evidence).controls || []).map(c=>c.value)}))};
+  }
+
   async alerts(staleAfter) {
     const [endpoints, high, missing] = await this.db.batch([
       this.endpointQuery(),
@@ -410,7 +467,12 @@ export class FleetStore {
       const kind = f.case?.overdue ? "overdue" : "high";
       if (kind === "high" && (f.severity !== "high" || (healthy &&
           (f.effective_status === "confirmed_inactive" || f.case?.state === "accepted_risk")))) continue;
-      alerts.push({type: kind + "_finding", id: kind + ":" + e.id + ":" + row.key, endpoint_id:e.id,
+      const context = this.contextFor(f), play = plays[f.rule] || {};
+      alerts.push({title:f.title,harness:f.harness,file:f.file,scope:f.scope,field:f.field,why:f.why,fix:f.fix,
+        observed:f.controls.map(c=>c.value),target:context.target || play.target || "Review local policy",
+        baseline:context.target ? "Assigned" : "Suggested",due:f.case?.due ?? null,
+        validation:play.verify || "Verify the effective setting and rescan the source.",
+        link:"/#finding/" + e.id + "/" + row.key, type: kind + "_finding", id: kind + ":" + e.id + ":" + row.key, endpoint_id:e.id,
         label:e.label, rule:f.rule, severity:f.severity, effective_status:f.effective_status,
         owner:f.case?.owner ?? e.assignment.owner ?? null, ticket:f.case?.ticket ?? null,
         first_seen:f.first_seen, last_seen:f.last_seen});

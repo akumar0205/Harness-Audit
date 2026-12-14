@@ -1,6 +1,8 @@
 # Collector 0.4 rollout and SOC operations
 
-Upgrade the fleet first. Apply D1 migration 0002 before deploying the Worker. PostgreSQL migrates at application startup. Keep a backup and test restore per the [deployment runbook](enterprise-deploy.md). A 0.4 report includes new discovery fields that older servers reject. Stop scheduled jobs before rolling back either side.
+Upgrade the fleet first. Apply D1 migrations through 0003 before deploying the Worker. PostgreSQL migrates at application startup. Keep a backup and test restore per the [deployment runbook](enterprise-deploy.md). A 0.4 report includes new discovery fields that older servers reject. Stop scheduled jobs before rolling back either side.
+
+See [investigation context and tickets](investigations.md) before enabling optional enrichment or forwarding alerts.
 
 ## Scope and assurance
 

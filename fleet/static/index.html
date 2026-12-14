@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Harness Audit · Fleet</title>
   <link rel="stylesheet" href="/fleet.css">
+  <link rel="stylesheet" href="/actions.css">
+  <script defer src="/actions.js"></script>
   <script defer src="/fleet.js"></script>
 </head>
 <body>
@@ -28,6 +30,7 @@
             <select id="severity" aria-label="Severity"><option value="">Any severity</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="review">Review</option></select>
             <select id="finding-state" aria-label="Finding status"><option value="open">Open</option><option value="resolved">Resolved</option><option value="superseded">Superseded</option><option value="">Any status</option></select>
           </div>
+          <div id="linked-finding"></div>
           <p id="count" class="quiet" aria-live="polite"></p>
           <div id="finding-list" class="rows"></div>
           <div id="finding-pages" class="filters" aria-label="Findings pages" hidden>

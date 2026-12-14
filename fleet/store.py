@@ -7,6 +7,7 @@ import sqlite3
 import time
 import uuid
 
+from .investigation import PLAYS, context_for, action_fields
 from .operations import case_details, policy_state
 from .protocol import digest, packed, sample_time, VERSION
 
@@ -43,6 +44,7 @@ class Store:
     def __init__(self, database):
         self.database = database
         self.registry = {}
+        self.contexts = {}
         self.postgres = database.startswith(("postgres://", "postgresql://"))
 
     @contextmanager
@@ -403,6 +405,43 @@ class Store:
         return {"endpoints": endpoints, "findings": [self._finding(row) for row in rows],
                 "total": total, "open_high": high, "page": page, "page_size": size}
 
+    def investigation(self, endpoint, key):
+        rule = "f.evidence::jsonb->>'rule'" if self.postgres else "json_extract(f.evidence,'$.rule')"
+        with self.session() as db:
+            row = db.execute(FINDING_COLUMNS + FINDING_RELATION +
+                             " WHERE f.endpoint_id=? AND f.key=? AND e.revoked_at IS NULL", (endpoint,key)).fetchone()
+            if not row:
+                return None
+            item = self._finding(row)
+            peers = db.execute(f"""SELECT evidence FROM findings WHERE endpoint_id=? AND source=? AND key<>?
+                               AND {OPEN_FINDING} ORDER BY key LIMIT 25""", (endpoint,item["source"],key)).fetchall()
+            affected = db.execute(FINDING_COLUMNS + FINDING_RELATION + f"""
+                                  WHERE e.revoked_at IS NULL AND f.resolved_at IS NULL AND f.superseded_at IS NULL
+                                  AND {rule}=?""", (item["rule"],)).fetchall()
+            history = db.execute("""SELECT transition,sampled_at,evidence FROM finding_events
+                                 WHERE endpoint_id=? AND finding_key=? ORDER BY position DESC LIMIT 12""",
+                                 (endpoint,key)).fetchall()
+        related = []
+        for peer in peers:
+            other = json.loads(peer["evidence"])
+            related.append({k: other[k] for k in ("key","title","rule","field","severity")})
+        timeline = [dict(transition=r["transition"], at=r["sampled_at"],
+                         values=[c["value"] for c in json.loads(r["evidence"]).get("controls", [])]) for r in history]
+        counts = {"Open findings": len(affected), "Confirmed active": 0, "Confirmed inactive": 0,
+                  "Unverified": 0, "Accepted risk": 0, "Overdue": 0}
+        for record in affected:
+            observation = self._finding(record)
+            counts[observation["effective_status"].replace("_", " ").capitalize()] += 1
+            case = observation.get("case", {})
+            if case.get("overdue"):
+                counts["Overdue"] += 1
+            elif case.get("state") == "accepted_risk":
+                counts["Accepted risk"] += 1
+        return dict(item=item, related=related, counts=counts,
+                    affected=sorted({r["endpoint_id"] for r in affected}), history=timeline,
+                    context=context_for(self.contexts.get(endpoint, {}), item, True),
+                    play=PLAYS.get(item["rule"], {}))
+
     def alerts(self, stale_after):
         with self.session() as db:
             endpoints = self._endpoints(db, stale_after)
@@ -428,7 +467,8 @@ class Store:
                                endpoint_id=row["endpoint_id"], label=row["label"], rule=finding["rule"],
                                severity=finding["severity"], effective_status=finding["effective_status"],
                                owner=case.get("owner", endpoint["assignment"].get("owner")), ticket=case.get("ticket"),
-                               first_seen=row["first_seen"], last_seen=row["last_seen"]))
+                               first_seen=row["first_seen"], last_seen=row["last_seen"],
+                               **action_fields(finding, context_for(self.contexts.get(endpoint["id"], {}), finding))))
         for e in endpoints:
             if e["revoked_at"]:
                 continue

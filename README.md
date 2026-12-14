@@ -2,6 +2,10 @@
 
 A self-hosted configuration audit for Codex, Claude Code, OpenCode, and Pi. The collector reads local configuration files and produces an HTML dashboard with search, severity filters, remediation, a configuration inventory, and JSON export. It requires Python 3.11 or later and uses the standard library.
 
+## Investigate a finding
+
+[Explore the synthetic report](https://harness-audit.dev/demo#finding-CDX-001) or [configure investigation context](docs/investigations.md). Open a finding to compare sanitized evidence with the target, review other observations from the same file, and generate a ticket. Collector 0.4.1 improves evidence for broad permissions and MCP transports. Fleet investigations include retained history and exposure across active collectors.
+
 ## Collector 0.4
 
 [Deployment and SOC operations](docs/operations.md) covers bounded workspace discovery, assigned policies, managed enrollment, native package builds, case ownership, alert routing, and rollout tests. Upgrade fleet services and migrations before deploying this collector.

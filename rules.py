@@ -99,9 +99,11 @@ def mcp(config, key, emit, observe, *, pi_commands=False, opencode=False):
                  "Review the executable, package version, and process permissions before approving the server.")
         url = setting(server, "url", (str,))
         if isinstance(url, str):
-            observe(field, "Remote endpoint")
             try:
                 endpoint = urlsplit(url)
+                transport = {"http": "HTTP", "https": "HTTPS"}.get(endpoint.scheme, "Other transport")
+                scope = "Loopback" if endpoint.hostname in ("localhost", "127.0.0.1", "::1") else "Non-loopback"
+                observe(field, f"{scope} · {transport}")
                 if endpoint.scheme == "http" and endpoint.hostname not in ("localhost", "127.0.0.1", "::1"):
                     report("MCP-002", "high", "Remote MCP uses plaintext HTTP", "",
                          "Tool traffic can travel without transport encryption.",
@@ -111,6 +113,7 @@ def mcp(config, key, emit, observe, *, pi_commands=False, opencode=False):
                          "Credentials embedded in URLs can appear in logs and configuration history.",
                          "Remove URL user information and use the harness's supported authentication mechanism.")
             except ValueError:
+                observe(field, "Invalid remote URL")
                 report("MCP-004", "medium", "MCP URL could not be parsed", "",
                      "The configured endpoint has an invalid URL form.",
                      "Verify the endpoint syntax in the original configuration.")
@@ -138,21 +141,25 @@ def codex(config, source, emit, observe):
         if any(type(value) is not bool for value in profiles.values()):
             raise InvalidSetting
         if profiles.get(":danger-full-access") or "danger-full-access" in (modes or []):
+            observe("Sandbox and permission profile allowlists", "Full access permitted")
             emit("CDX-007", "high", "Managed policy allows full access", "Sandbox and permission profile allowlists",
                  "The local requirements explicitly allow a mode or profile without filesystem isolation.",
                  "Restrict the managed allowlists and verify the effective policy.")
         return
     if object_setting(config, "hooks"):
+        observe("hooks", "Configured")
         emit("CDX-004", "review", "Lifecycle hooks configured", "hooks",
              "Codex can invoke configured handlers during a session.",
              "Compare hook handlers with the approved baseline and verify which hooks load.")
     permission_profiles = object_setting(config, "permissions")
     active_profile = setting(config, "default_permissions", (str,))
     if active_profile == ":danger-full-access":
+        observe("default_permissions", ":danger-full-access")
         emit("CDX-008", "high", "Default permission profile disables isolation", "default_permissions",
              "This file selects the full-access permission profile.",
              "Select an isolated profile and enforce the permitted profiles through managed requirements.")
     elif active_profile in permission_profiles:
+        observe("default_permissions", "Custom profile")
         emit("CDX-009", "review", "Custom default permission profile", "default_permissions",
              "This file selects a custom profile that can change filesystem and network access.",
              "Review the effective profile against approved paths and network access.")
@@ -220,9 +227,13 @@ def claude(config, source, emit, observe):
             entries = setting(permissions, name, (list,))
             if any(not isinstance(entry, str) for entry in entries):
                 raise InvalidSetting
-            observe(f"permissions.{name}", f"{len(entries)} rule(s)")
+            if name != "allow":
+                observe(f"permissions.{name}", f"{len(entries)} rule(s)")
     broad = {"Bash", "Bash(*)", "Edit", "Edit(*)", "Write", "Write(*)", "*"}
-    if any(isinstance(rule, str) and rule.strip() in broad for rule in allow):
+    categories = sorted({rule.strip().split("(")[0] for rule in allow if rule.strip() in broad})
+    if "allow" in permissions:
+        observe("permissions.allow", "Broad grant · " + ", ".join(categories) if categories else f"{len(allow)} rule(s)")
+    if categories:
         emit("CLD-002", "high", "Broad shell or write permission", "permissions.allow",
              "An allow rule covers an entire tool or broad operation. Higher-priority rules can constrain it.",
              "Use narrowly scoped rules and confirm the merged permissions in Claude Code.")
@@ -240,6 +251,9 @@ def claude(config, source, emit, observe):
     if any(not isinstance(command, str) for command in excluded):
         raise InvalidSetting
     if enabled is True and (fail_closed is not True or allow_outside is not False):
+        observe("sandbox", " · ".join(f"{key}={str(value).lower() if value is not None else 'unset'}"
+                                     for key, value in (("failIfUnavailable", fail_closed),
+                                                        ("allowUnsandboxedCommands", allow_outside))))
         emit("CLD-006", "medium", "Shell sandbox can fall back to unsandboxed execution", "sandbox",
              "This layer enables the sandbox without explicitly blocking startup fallback and unsandboxed retries.",
              "Verify the merged policy. Require sandbox availability and block unsandboxed retries where isolation is required.")
@@ -269,6 +283,7 @@ def opencode(config, _source, emit, observe):
             if isinstance(rule, dict) and rule.get("action") in ("*", "external_directory") and rule.get("resource") == "*":
                 outside = rule.get("effect")
         if outside is None:
+            observe("permissions", "No blanket outside-directory rule")
             emit("OPC-004", "review", "No blanket outside-directory restriction in this file", "permissions",
                  "OpenCode V2 permits outside-directory access by default. This file has no blanket rule for that boundary.",
                  "Verify merged permissions, including agent overrides. Require approval or deny outside-directory access where policy calls for it.")
@@ -293,6 +308,7 @@ def opencode(config, _source, emit, observe):
                 raise InvalidSetting
             if (effect == "allow" and resource == "*"
                     and action in ("*", "shell", "edit", "external_directory", "execute")):
+                observe(prefix + f"permissions entry {index}", f"allow {action} · all resources (*)")
                 report("OPC-001", "high", "Broad tool permission", f"permissions entry {index}",
                      "This rule allows a sensitive tool across all resources. Later rules and policies can constrain it.",
                      "Replace blanket allows with scoped rules and verify the effective policy.", ("permissions", action))

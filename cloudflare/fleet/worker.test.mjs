@@ -21,6 +21,7 @@ function sqliteBinding(t) {
   t.after(() => db.close());
   db.exec(readFileSync(new URL("./migrations/0001_fleet.sql", import.meta.url), "utf8"));
   db.exec(readFileSync(new URL("./migrations/0002_operations.sql", import.meta.url), "utf8"));
+  db.exec(readFileSync(new URL("./migrations/0003_investigation.sql", import.meta.url), "utf8"));
   return {
     prepare(query) {
       const exec = args => {
@@ -108,6 +109,17 @@ test("deployable fleet accepts the Python collector report and enforces host and
   assert.equal(initial.findings.length, fixture.findings.length);
   assert.equal((await overview("?q=Pilot&severity=high&state=open&limit=1")).findings.length, 1);
   const finding = initial.findings[0];
+  const investigation = "/api/v1/investigations/" + identity.endpoint_id + "/" + finding.key;
+  assert.equal((await call(ui,investigation)).status,401);
+  env.HARNESS_CONTEXT = JSON.stringify({[identity.endpoint_id]:{account:"dev-2",targets:{[finding.rule]:"restricted"},
+    repositories:{[finding.source]:"example-project",other:"omit-this"}}});
+  const detail = await (await call(ui,investigation,{jwt:viewer})).json();
+  assert.equal(detail.context.repository,"example-project");
+  assert.ok(!JSON.stringify(detail).includes("omit-this"));
+  assert.equal(detail.counts.Unverified,1);
+  assert.ok(detail.play.verify && detail.related.length);
+  assert.equal(detail.history[0].transition,"opened");
+  assert.deepEqual(detail.affected,[identity.endpoint_id]);
   const review = { endpoint_id: identity.endpoint_id, finding_key: finding.key, evidence_id: finding.evidence_id,
     verdict: "confirmed_active", note: "SOC-1" };
   const reviewPath = "/api/v1/admin/review";

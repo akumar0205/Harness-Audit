@@ -475,8 +475,23 @@ def scan(args, packs, source_identity=None, opaque=None):
             "harnesses": list(dict.fromkeys([*BUILTINS, *packs]))}
 
 
+def enrich_report(report, context=None):
+    from fleet.investigation import PLAYS, context_for
+    sources = {s["id"]: s for s in report["sources"]}
+    for index, finding in enumerate(report["findings"], 1):
+        source = sources[finding["source"]]
+        finding.setdefault("key", f"row-{index}")
+        finding["play"] = PLAYS.get(finding["rule"], {})
+        finding["context"] = context_for(context or {}, dict(finding, harness=source["harness"]))
+        finding["controls"] = [c for c in source["controls"] if c["field"] == finding["field"]]
+    return report
+
+
 def write_report(destination, report):
     template = (ASSET_DIR / "dashboard.html").read_text(encoding="utf-8")
+    for filename in ("actions.css", "actions.js"):
+        asset = (ASSET_DIR / "fleet/static" / filename).read_text(encoding="utf-8")
+        template = template.replace("/*" + filename + "*/", asset, 1)
     script = template.split("<script>", 1)[1].split("</script>", 1)[0]
     script_hash = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
     template = template.replace("__SCRIPT_HASH__", script_hash, 1)
@@ -547,6 +562,7 @@ def main():
     scan_parser.add_argument("--rules", type=Path, action="append", default=[], help="Add JSON rule pack")
     add_soc_options(scan_parser)
     scan_parser.add_argument("--output", type=Path, default=Path("report/index.html"))
+    scan_parser.add_argument("--context", type=Path, help="Opt in to approved inventory aliases and policy targets in local reports")
     scan_parser.add_argument("--json-output", type=Path, help="Also write sanitized report JSON")
     scan_parser.add_argument("--fail-on", choices=SEVERITY, help="Exit 1 at this severity or higher after writing report")
     server_parser = commands.add_parser("serve", help="Serve only the generated dashboard")
@@ -567,6 +583,14 @@ def main():
             output = args.output.resolve()
             inputs = [source.root / source.relative for source in discover(args)]
             inputs.extend(args.rules)
+            context = {}
+            if args.context:
+                inputs.append(args.context)
+                if args.context.stat().st_size > MAX_BYTES:
+                    parser.error("Context exceeds 2 MiB")
+                context = json.loads(args.context.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+                if not isinstance(context, dict):
+                    parser.error("Context must be a JSON object")
             if output.suffix.lower() != ".html" or any(path.resolve() == output for path in inputs):
                 parser.error("Choose an .html output path separate from configuration and rule inputs.")
             if args.json_output:
@@ -574,7 +598,7 @@ def main():
                 if (json_path.suffix.lower() != ".json" or json_path == output
                         or any(path.resolve() == json_path for path in inputs)):
                     parser.error("Choose a .json output path separate from other inputs and outputs.")
-            report = scan(args, packs)
+            report = enrich_report(scan(args, packs), context)
             write_report(args.output, report)
             if args.json_output:
                 write_text_atomically(args.json_output, json.dumps(report, indent=2, allow_nan=False) + "\n")

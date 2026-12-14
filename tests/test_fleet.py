@@ -133,6 +133,46 @@ class FleetTest(unittest.TestCase):
             self.assertEqual(alerts(), ["overdue_finding"])
         self.assertEqual(self.request("/api/v1/admin/revoke", body={"endpoint_id":endpoint}, actor=actor)[0], 403)
 
+    def test_investigation_context_and_history(self):
+        import time
+        identity = self.enroll()
+        endpoint = identity["endpoint_id"]
+        initial = self.report(1)
+        self.send(identity, initial)
+        items = {f["rule"]: f for f in self.findings(endpoint)}
+        self.assertEqual(items["CLD-002"]["controls"][0]["value"], "Broad grant · Bash")
+        self.assertEqual(items["MCP-002"]["controls"][0]["value"], "Non-loopback · HTTP")
+        self.assertIn("allow shell", items["OPC-001"]["controls"][0]["value"])
+        finding = items["CDX-001"]
+        path = "/api/v1/investigations/" + endpoint + "/" + finding["key"]
+        self.assertEqual(self.request(path)[0], 401)
+        now = int(time.time())
+        context = {"account":"dev-1", "repositories":{finding["source"]:"project-1","other":"omit-this"},
+                   "targets":{"CDX-001":"read-only"},
+                   "activity":{finding["key"]:dict(evidence_id=finding["evidence_id"],reference="EDR-2",
+                         signal="process_seen",observed=now-10,expires=now+3600)}}
+        self.store.contexts = {endpoint:context}
+        status, detail = self.request(path, actor=self.admin_email)
+        self.assertEqual(status,200)
+        self.assertEqual(detail["context"]["repository"],"project-1")
+        self.assertEqual(detail["context"]["activity"]["reference"],"EDR-2")
+        self.assertNotIn("omit-this",packed(detail))
+        self.assertIn("CDX-002", {item["rule"] for item in detail["related"]})
+        self.assertIn(endpoint,detail["affected"])
+        self.assertGreaterEqual(detail["counts"]["Unverified"],1)
+        alert = next(a for a in self.store.alerts(86400) if a["id"].endswith(finding["key"]) and a["endpoint_id"]==endpoint)
+        self.assertEqual(alert["target"],"read-only")
+        self.assertNotIn("dev-1",packed(alert))
+        self.assertNotIn("EDR-2",packed(alert))
+        changed = self.report(2)
+        changed["sources"][0]["revision"] = "a"*64
+        self.assertEqual(self.send(identity,changed)[0],200)
+        _, detail = self.request(path, actor=self.admin_email)
+        self.assertEqual(detail["history"][0]["transition"],"evidence_changed")
+        self.assertNotIn("activity",detail["context"])
+        self.store.revoke(self.admin_email,endpoint)
+        self.assertEqual(self.request(path,actor=self.admin_email)[0],404)
+
     def test_certificate_provisioning(self):
         from fleet.store import Unauthorized
         fingerprint = secrets.token_hex(32)
